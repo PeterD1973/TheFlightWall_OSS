@@ -78,6 +78,26 @@ A python script is provided in `tools/build_logos_local.py`.
 
 It requires a source of airline logos - I recommend [Jxck-S's](https://github.com/Jxck-S/airline-logos) repository - specifically the FlightAware logos.
 
+### Airport names
+
+Human-readable airport names (e.g. `EGLL` → "London Heathrow") come from a lookup table stored alongside the logos in LittleFS, at `firmware/data/airports.bin`. It covers the 3,973 scheduled-service airports and is binary searched on-device — no network calls, and it works offline. See `firmware/adapters/AirportNameStore` for the file format.
+
+The table is checked in, so you only need to regenerate it to pick up new airports:
+
+```bash
+python tools/gen_airport_names.py
+```
+
+Names are shortened at generation time to fit a 20-character display line: uninformative words ("International", "Airport") are stripped, non-ASCII characters are folded (the panel font only has glyphs 32–127), and anything still too long falls back to the municipality — so `KATL` shows "Atlanta" rather than a truncated "Hartsfield Jackson". Use `--dump` to review the whole table as text.
+
+The table lives in the filesystem rather than the firmware binary deliberately: at ~93 KB it would not fit the 1.25 MB app partition, and keeping static data out of the binary leaves room for over-the-air updates later, where both app slots must hold the firmware.
+
+Both the logos and the airport table are uploaded to the device together:
+
+```bash
+pio run --target uploadfs
+```
+
 ## Architecture
 
 ```
@@ -91,7 +111,7 @@ main.cpp
 ### Data flow (each fetch cycle)
 
 1. `FallbackStateVectorFetcher` fetches nearby aircraft positions — local ADS-B first, OpenSky if unavailable.
-2. `FlightDataFetcher` enriches each callsign: AeroAPI for route/airline/aircraft, FlightWall CDN for human-readable names, `LocalLogoStore` for the airline logo bitmap.  Results are cached in RAM (default 30 min) to minimise API calls.
+2. `FlightDataFetcher` enriches each callsign: AeroAPI for route/airline/aircraft, FlightWall CDN for human-readable aircraft names, `AirportNameStore` for airport names, `LocalLogoStore` for the airline logo bitmap.  Results are cached in RAM (default 30 min) to minimise API calls.
 3. `NeoMatrixDisplay` cycles through the enriched `FlightInfo` list, rendering one card per `display_cycle_seconds`.
 
 ---
