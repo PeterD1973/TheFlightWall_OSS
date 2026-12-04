@@ -163,6 +163,7 @@ void WebConfig::handleGetConfig(WiFiClient &c)
     doc["center_lon"]                    = g_config.center_lon;
     doc["radius_km"]                     = g_config.radius_km;
     doc["min_altitude_ft"]               = g_config.min_altitude_ft;
+    doc["display_view"]                  = g_config.display_view;
     doc["display_brightness"]            = g_config.display_brightness;
     doc["text_color_r"]                  = g_config.text_color_r;
     doc["text_color_g"]                  = g_config.text_color_g;
@@ -224,6 +225,12 @@ void WebConfig::handlePostConfig(WiFiClient &c, const Req &r)
     g_config.radius_km    = doc["radius_km"]    | g_config.radius_km;
     g_config.min_altitude_ft = doc["min_altitude_ft"] | g_config.min_altitude_ft;
 
+    // Clamp to a known view so a bad value can't leave the renderer in limbo
+    {
+        const int v = doc["display_view"] | (int)g_config.display_view;
+        g_config.display_view = (v == DISPLAY_VIEW_READABLE) ? DISPLAY_VIEW_READABLE
+                                                             : DISPLAY_VIEW_DETAILED;
+    }
     g_config.display_brightness = (uint8_t)(doc["display_brightness"] | (int)g_config.display_brightness);
     g_config.text_color_r       = (uint8_t)(doc["text_color_r"]       | (int)g_config.text_color_r);
     g_config.text_color_g       = (uint8_t)(doc["text_color_g"]       | (int)g_config.text_color_g);
@@ -354,15 +361,29 @@ void WebConfig::handleGetDisplay(WiFiClient &c)
         doc["origin"] = f.origin.code_iata.length()      ? f.origin.code_iata      : f.origin.code_icao;
         doc["dest"]   = f.destination.code_iata.length() ? f.destination.code_iata : f.destination.code_icao;
 
+        // Airport names for the readable view — same name → IATA → ICAO fallback
+        // the renderer applies, so the preview degrades identically.
+        doc["origin_name"] = f.origin.name.length()      ? f.origin.name
+                           : f.origin.code_iata.length() ? f.origin.code_iata
+                           :                               f.origin.code_icao;
+        doc["dest_name"]   = f.destination.name.length()      ? f.destination.name
+                           : f.destination.code_iata.length() ? f.destination.code_iata
+                           :                                    f.destination.code_icao;
+
         // Aircraft: prefer human-readable short name, fall back to ICAO type code
         doc["aircraft_name"] = f.aircraft_display_name_short.length()
                                  ? f.aircraft_display_name_short : f.aircraft_code;
+        doc["aircraft_name_full"] = f.aircraft_display_name_full.length()
+                                 ? f.aircraft_display_name_full
+                                 : (f.aircraft_display_name_short.length()
+                                        ? f.aircraft_display_name_short : f.aircraft_code);
         doc["registration"]  = f.registration;
 
         // Telemetry — FlightInfo stores display-ready units (ft, kt, deg, fpm).
-        // Convert kt→mph here to match what buildTelemetryLine1() shows on screen.
+        // Ground speed goes out in knots, matching what buildTelemetryLine1()
+        // renders on the panel; the preview must not disagree with the display.
         doc["altitude_ft"] = isnan(f.baro_altitude) ? 0 : (int)round(f.baro_altitude);
-        doc["speed_mph"]   = isnan(f.velocity)       ? 0 : (int)round(f.velocity * 1.15078f);
+        doc["speed_kt"]    = isnan(f.velocity)       ? 0 : (int)round(f.velocity);
         doc["heading_deg"] = isnan(f.heading)         ? 0 : (int)round(f.heading);
         doc["vspeed_fpm"]  = isnan(f.vertical_rate)   ? 0 : (int)round(f.vertical_rate);
         doc["distance_mi"] = isnan(f.distance_km)     ? 0 : (int)round(f.distance_km * 0.621371f);
@@ -489,6 +510,12 @@ const char kHtmlPage[] =
 "<div class=\"f\"><label>Search radius (km)</label><input type=\"number\" step=\"1\" min=\"1\" id=\"radius_km\"></div>"
 "<div class=\"f\"><label>Minimum altitude (ft) <small>(blank = no filter)</small></label><input type=\"number\" step=\"1\" min=\"0\" placeholder=\"blank = no filter\" id=\"min_altitude_ft\"></div>"
 "<h2>Display</h2>"
+"<div class=\"f\"><label>Card layout</label>"
+"<label class=\"ck\"><input type=\"radio\" name=\"display_view\" value=\"0\" id=\"display_view_0\">"
+"Detailed &mdash; airport codes, ICAO type, registration</label>"
+"<label class=\"ck\"><input type=\"radio\" name=\"display_view\" value=\"1\" id=\"display_view_1\">"
+"Readable &mdash; airline, aircraft and airport names</label>"
+"</div>"
 "<div class=\"r2\">"
 "<div class=\"f\"><label>Brightness (0-255)</label><input type=\"number\" min=\"0\" max=\"255\" id=\"display_brightness\"></div>"
 "<div class=\"f\"><label>Screen facing</label>"
@@ -565,6 +592,10 @@ const char kHtmlPage[] =
 "var e=document.getElementById(k);if(!e)return;"
 "if(e.type==='checkbox')e.checked=!!d[k];else e.value=d[k];"
 "});"
+// display_view is a radio group, so the generic loop above skips it (there is
+// no element whose id is 'display_view') — select the matching radio by value.
+"var vr=document.querySelector('input[name=display_view][value=\"'+(d.display_view||0)+'\"]');"
+"if(vr)vr.checked=true;"
 "var toTime=function(m){var h=Math.floor(m/60),n=m%60;return(h<10?'0'+h:''+h)+':'+(n<10?'0'+n:''+n);};"
 "var maEl=document.getElementById('min_altitude_ft');if(maEl&&d.min_altitude_ft===-1)maEl.value='';"
 "document.getElementById('night_start_time').value=toTime(d.night_start_minutes||0);"
@@ -591,6 +622,8 @@ const char kHtmlPage[] =
 "'show_aircraft_type','show_aircraft_registration','swap_aircraft_type_reg',"
 "'display_flip','night_mode_enabled','opensky_priority'].forEach(function(k){d[k]=document.getElementById(k).checked;});"
 "d.screen_facing=document.getElementById('screen_facing').value;"
+"var vsel=document.querySelector('input[name=display_view]:checked');"
+"d.display_view=vsel?parseInt(vsel.value):0;"
 "d.tar1090_host=document.getElementById('tar1090_host').value;"
 "var ma=document.getElementById('min_altitude_ft').value;d.min_altitude_ft=ma===''?-1:parseInt(ma);"
 "var toMin=function(t){var p=(t||'00:00').split(':');return parseInt(p[0])*60+(parseInt(p[1])||0);};"
@@ -651,6 +684,8 @@ const char kHtmlPage[] =
 "['text_color_r','text_color_g','text_color_b','display_brightness'].forEach(function(id){document.getElementById(id).addEventListener('input',updateDisp);});"
 "['display_border','show_aircraft_type','show_aircraft_registration','swap_aircraft_type_reg','show_flight_number_with_logo'].forEach(function(id){document.getElementById(id).addEventListener('change',updateDisp);});"
 "document.getElementById('screen_facing').addEventListener('change',updateDisp);"
+"Array.prototype.forEach.call(document.querySelectorAll('input[name=display_view]'),"
+"function(e){e.addEventListener('change',updateDisp);});"
 // ── Canvas pixel preview ──────────────────────────────────────────────────────
 "(function(){"
 // GFX 5x7 font, chars 32-127, 5 bytes/char. bit0=top row, bit6=bottom row.
@@ -710,6 +745,8 @@ const char kHtmlPage[] =
 "  function flush(){var h='';for(var ry=0;ry<64;ry++){for(var rx=0;rx<128;){if(!BUF[ry*128+rx]){h+=' ';rx++;}else{var i=ry*128+rx,r=CR[i],g=CG[i],b=CB[i],x0=rx;while(rx<128&&BUF[ry*128+rx]&&CR[ry*128+rx]===r&&CG[ry*128+rx]===g&&CB[ry*128+rx]===b)rx++;h+='<span style=\"color:rgb('+r+','+g+','+b+')\">'+(new Array(rx-x0+1).join('*'))+'</span>';}}if(ry<63)h+='\\n';}el.innerHTML=h;}"
 "  if(!d||!d.active){flush();return;}"
 "  var kI=2,tX=35,tY=3,tW=91,rE=126;"
+"  var vSel=document.querySelector('input[name=display_view]:checked');"
+"  var rdbl=vSel&&vSel.value==='1';"
 "  var cr=parseInt(document.getElementById('text_color_r').value)||255;"
 "  var cg=parseInt(document.getElementById('text_color_g').value)||255;"
 "  var cb=parseInt(document.getElementById('text_color_b').value)||255;"
@@ -719,8 +756,9 @@ const char kHtmlPage[] =
 "    for(var bx=0;bx<128;bx++){px(bx,0);px(bx,63);}"
 "    for(var by=1;by<63;by++){px(0,by);px(127,by);}"
 "  }"
-// Logo / airplane icon (iconY = tY + (41-32)/2 = 7)
-"  var iY=7;"
+// Logo / airplane icon.  Detailed: centred against the 41px top block (tY+4=7).
+// Readable: flush with the content top, with the text rows centred against it.
+"  var iY=rdbl?tY:7;"
 "  if(d.has_logo&&d.logo_hex&&d.logo_hex.length>=4096){"
 // Decode RGB565 pixels to RGB888 for canvas.  The logo .bin files contain
 // standard RGB565 (R in bits 15:11, G in bits 10:5, B in bits 4:0).
@@ -740,6 +778,30 @@ const char kHtmlPage[] =
 "  }"
 // Text lines in configured colour
 "  setCol(cr,cg,cb);"
+// ── Readable view: 3 rows beside the logo, 2 airport rows, 1 telemetry row ──
+// Offsets mirror kRead*OffsetY in NeoMatrixDisplay.cpp.
+"  if(rdbl){"
+"    var rC=Math.floor(tW/6);"
+"    var tr=function(s,m){return s.length<=m?s:(m<=3?s.substring(0,m):s.substring(0,m-3)+'...');};"
+"    ds(tX,tY+3,tr(d.airline_name||'',rC),1);"
+"    ds(tX,tY+12,tr(d.ident_iata||d.ident||'',rC),1);"
+"    ds(tX,tY+21,tr(d.aircraft_name_full||d.aircraft_name||'',rC),1);"
+// Airport rows: indented past a 7px arrow drawn on the destination row only
+"    var aX=kI+7+2,aC=Math.floor((128-kI-aX)/6);"
+"    ds(aX,tY+33,tr(d.origin_name||d.origin||'',aC),1);"
+"    if(d.dest_name||d.dest){da(kI,tY+42,2);ds(aX,tY+42,tr(d.dest_name||d.dest||'',aC),1);}"
+// Single telemetry row: altitude/speed left, arrow + distance sharing the right
+"    var rf=Math.round(d.altitude_ft||0),rs='';"
+"    if(rf>=1000){var rr=rf%1000;rs=Math.floor(rf/1000)+','+(rr<100?'0':'')+(rr<10?'0':'')+rr+'ft';}else rs=rf+'ft';"
+"    var rt=rs+' '+Math.round(d.speed_kt||0)+'kt';"
+"    var rd=Math.round(d.distance_mi||0)+'mi',cur=rE,lim=kI+rt.length*6+2;"
+"    setCol(100,100,100);"
+"    if(cur-rd.length*6>=lim){cur-=rd.length*6;ds(cur,tY+51,rd,1);cur-=2;}"
+"    if(cur-7>=lim){cur-=7;da(cur,tY+51,bsec(d.bearing_deg||0));}"
+"    setCol(cr,cg,cb);"
+"    ds(kI,tY+51,tr(rt,Math.floor(124/6)),1);"
+"    flush();return;"
+"  }"
 // Line 1: airline name or flight ident
 "  var fnl=document.getElementById('show_flight_number_with_logo').checked;"
 "  df(tX,tY,(fnl&&d.has_logo)?(d.ident_iata||d.ident||''):(d.airline_name||''),tW,1);"
@@ -757,7 +819,7 @@ const char kHtmlPage[] =
 // Line 4: altitude  speed [arrow in grey, matching NeoMatrixDisplay]
 "  var af=Math.round(d.altitude_ft||0),as2='';"
 "  if(af>=1000){var rm=af%1000;as2=Math.floor(af/1000)+','+(rm<100?'0':'')+(rm<10?'0':'')+rm+'ft';}else as2=af+'ft';"
-"  var l4=as2+'  '+Math.round(d.speed_mph||0)+'mph';"
+"  var l4=as2+'  '+Math.round(d.speed_kt||0)+'kts';"
 "  var sec=bsec(d.bearing_deg||0);"
 "  setCol(cr,cg,cb);"
 "  ds(kI,tY+43,l4.length*6>120?l4.substring(0,20):l4,1);"

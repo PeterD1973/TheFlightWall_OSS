@@ -33,6 +33,10 @@ static void applyDefaults(RuntimeConfig &c)
     strncpy(c.screen_facing, UserConfiguration::SCREEN_FACING,
             sizeof(c.screen_facing) - 1);
     c.screen_facing[sizeof(c.screen_facing) - 1] = '\0';
+    // Runtime-only settings: defaults live here rather than in
+    // UserConfiguration.h, which is gitignored — adding a constant there
+    // breaks the build for anyone whose local copy predates it.
+    c.display_view               = DISPLAY_VIEW_DETAILED;
     c.display_flip               = false;
     c.night_mode_enabled         = false;
     c.night_start_minutes        = 22 * 60;   // 22:00
@@ -76,6 +80,7 @@ void loadConfig()
     g_config.center_lon   = p.getDouble("lon",   g_config.center_lon);
     g_config.radius_km    = p.getDouble("radius", g_config.radius_km);
 
+    g_config.display_view       = (uint8_t)p.getUInt("view",    g_config.display_view);
     g_config.display_brightness = (uint8_t)p.getUInt("bright",  g_config.display_brightness);
     g_config.text_color_r       = (uint8_t)p.getUInt("tc_r",    g_config.text_color_r);
     g_config.text_color_g       = (uint8_t)p.getUInt("tc_g",    g_config.text_color_g);
@@ -142,6 +147,7 @@ void saveConfig()
     p.putDouble("lon",    g_config.center_lon);
     p.putDouble("radius", g_config.radius_km);
 
+    p.putUInt("view",    g_config.display_view);
     p.putUInt("bright",  g_config.display_brightness);
     p.putUInt("tc_r",    g_config.text_color_r);
     p.putUInt("tc_g",    g_config.text_color_g);

@@ -16,6 +16,14 @@ Usage:
 #include <Arduino.h>
 #include <time.h>
 
+// Which flight-card layout NeoMatrixDisplay renders.  Stored as a uint8_t
+// rather than a bool so a third view costs nothing in the config plumbing.
+enum DisplayView : uint8_t
+{
+    DISPLAY_VIEW_DETAILED = 0,  // codes:  route IATA pair, ICAO type, registration
+    DISPLAY_VIEW_READABLE = 1,  // names:  airline, aircraft type, airport names
+};
+
 struct RuntimeConfig
 {
     // Location
@@ -24,6 +32,7 @@ struct RuntimeConfig
     double   radius_km;
 
     // Display
+    uint8_t  display_view;               // DisplayView: 0 = detailed, 1 = readable
     uint8_t  display_brightness;
     uint8_t  text_color_r;
     uint8_t  text_color_g;
