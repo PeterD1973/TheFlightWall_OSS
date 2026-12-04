@@ -105,14 +105,31 @@ size_t FlightDataFetcher::fetchFlights(std::vector<StateVector> &outStates,
             if (info.ident.length() == 0)
                 info.ident = s.callsign;
 
-            // Resolve human-readable aircraft type name (e.g. "A320neo") from CDN.
-            // Airline name and airport IATA codes come from hexdb directly.
+            // Resolve human-readable aircraft type names from the CDN — both the
+            // short form ("A320neo") and the full one ("Airbus A320neo"), which
+            // arrive in the same response, so the full name costs nothing extra.
             if (info.aircraft_code.length())
             {
                 String aircraftShort, aircraftFull;
                 if (fw.getAircraftName(info.aircraft_code, aircraftShort, aircraftFull))
+                {
                     if (aircraftShort.length())
                         info.aircraft_display_name_short = aircraftShort;
+                    if (aircraftFull.length())
+                        info.aircraft_display_name_full = aircraftFull;
+                }
+            }
+
+            // Resolve the airline name from the CDN.  hexdb supplies
+            // RegisteredOwners, which is the registered *owner* and is often a
+            // leasing company ("SMBC Aviation Capital") rather than the airline
+            // actually operating the flight, so the CDN name wins where it has an
+            // entry.  Whatever hexdb gave us stays as the fallback.
+            if (info.operator_icao.length())
+            {
+                String airlineFull;
+                if (fw.getAirlineName(info.operator_icao, airlineFull) && airlineFull.length())
+                    info.airline_display_name_full = airlineFull;
             }
 
             // Resolve short airport names (e.g. "London Heathrow") from the

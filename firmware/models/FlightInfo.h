@@ -26,7 +26,8 @@ struct FlightInfo
 
     // Human-friendly display strings
     String airline_display_name_full;
-    String aircraft_display_name_short;
+    String aircraft_display_name_short;   // e.g. "A320neo"      — detailed view
+    String aircraft_display_name_full;    // e.g. "Airbus A320neo" — readable view
 
     // Airline logo as RGB565 pixels (AirlineLogo::WIDTH * HEIGHT entries); empty if unavailable
     std::vector<uint16_t> airline_logo_rgb565;

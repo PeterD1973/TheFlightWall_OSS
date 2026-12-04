@@ -272,6 +272,8 @@ void loop()
                        (f.aircraft_display_name_short.length()
                            ? f.aircraft_display_name_short
                            : f.aircraft_code).c_str());
+            if (f.aircraft_display_name_full.length())
+                Log.printf("Aircraft (full): %s\n", f.aircraft_display_name_full.c_str());
             Log.printf("Operator Code: %s\n", f.operator_code.c_str());
             Log.printf("Operator ICAO: %s\n", f.operator_icao.c_str());
             Log.printf("Operator IATA: %s\n", f.operator_iata.c_str());
