@@ -19,6 +19,7 @@ Configuration: UserConfiguration (location/filters/colors), TimingConfiguration 
 #include "adapters/OpenSkyRouteFetcher.h"
 #include "adapters/FallbackFlightFetcher.h"
 #include "adapters/LocalLogoStore.h"
+#include "adapters/AirportNameStore.h"
 #include "core/FlightDataFetcher.h"
 #include "adapters/NeoMatrixDisplay.h"
 #include "utils/TelnetLogger.h"
@@ -36,6 +37,7 @@ static OpenSkyRouteFetcher        g_openSkyRoute(g_openSky);
 static FallbackFlightFetcher      g_aeroApiFallback(&g_aeroApi, &g_openSkyRoute);
 static FallbackFlightFetcher      g_flightFetcher(&g_hexDb, &g_aeroApiFallback);
 static LocalLogoStore             g_logoStore;
+static AirportNameStore           g_airportNames;
 static FlightDataFetcher         *g_fetcher = nullptr;
 static NeoMatrixDisplay g_display;
 
@@ -72,6 +74,10 @@ void setup()
 
     // Mount LittleFS for local logo storage. Failure is non-fatal.
     g_logoStore.initialize();
+
+    // Airport name table lives in the same filesystem — must come after the
+    // mount above.  Failure is non-fatal: names fall back to IATA / ICAO codes.
+    g_airportNames.initialize();
 
     // Resolve WiFi credentials: NVS-saved (provisioner) overrides compile-time constants.
     // If neither has an SSID, launch the captive-portal AP so the user can configure.
@@ -159,7 +165,8 @@ void setup()
         Log.printf("Flight enrichment: hexdb.io primary%s%s\n",
                    strlen(g_config.aeroapi_key)       > 0 ? " + AeroAPI fallback"       : "",
                    strlen(g_config.opensky_client_id) > 0 ? " + OpenSky route fallback" : "");
-    g_fetcher = new FlightDataFetcher(&g_stateFetcher, &g_flightFetcher, &g_logoStore);
+    g_fetcher = new FlightDataFetcher(&g_stateFetcher, &g_flightFetcher,
+                                      &g_logoStore, &g_airportNames);
 
     // Force the first fetch to fire on the very first loop() iteration rather
     // than waiting a full FETCH_INTERVAL_SECONDS from boot.
@@ -265,6 +272,8 @@ void loop()
                        (f.aircraft_display_name_short.length()
                            ? f.aircraft_display_name_short
                            : f.aircraft_code).c_str());
+            if (f.aircraft_display_name_full.length())
+                Log.printf("Aircraft (full): %s\n", f.aircraft_display_name_full.c_str());
             Log.printf("Operator Code: %s\n", f.operator_code.c_str());
             Log.printf("Operator ICAO: %s\n", f.operator_icao.c_str());
             Log.printf("Operator IATA: %s\n", f.operator_iata.c_str());
@@ -272,11 +281,15 @@ void loop()
             String org = f.origin.code_iata.length() ? f.origin.code_iata : f.origin.code_icao;
             if (f.origin.code_iata.length() && f.origin.code_icao.length())
                 org += " (" + f.origin.code_icao + ")";
+            if (f.origin.name.length())
+                org += " " + f.origin.name;
             Log.printf("Origin: %s\n", org.c_str());
 
             String dst = f.destination.code_iata.length() ? f.destination.code_iata : f.destination.code_icao;
             if (f.destination.code_iata.length() && f.destination.code_icao.length())
                 dst += " (" + f.destination.code_icao + ")";
+            if (f.destination.name.length())
+                dst += " " + f.destination.name;
             Log.printf("Destination: %s\n", dst.c_str());
 
             Log.println("===================");

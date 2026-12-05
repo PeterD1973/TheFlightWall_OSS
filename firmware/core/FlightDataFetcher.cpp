@@ -2,7 +2,9 @@
 Purpose: Orchestrate fetching and enrichment of flight data for display.
 Flow:
 1) Use BaseStateVectorFetcher to fetch nearby state vectors by geo filter.
-2) For every callsign, fetch enrichment data (hexdb primary, AeroAPI fallback).
+2) For every callsign, fetch enrichment data (hexdb primary, AeroAPI fallback),
+   then humanise it: aircraft type name from the CDN, airport names from the
+   local LittleFS table.
 3) Filter: discard flights without both origin and destination (GA, unidentified).
 4) Sort by distance (nearest first); optionally trim to nearest only.
 Output: Returns displayable flight count; fills outStates/outFlights.
@@ -15,8 +17,10 @@ Output: Returns displayable flight count; fills outStates/outFlights.
 
 FlightDataFetcher::FlightDataFetcher(BaseStateVectorFetcher *stateFetcher,
                                      BaseFlightFetcher      *flightFetcher,
-                                     BaseLogoStore          *logoStore)
-    : _stateFetcher(stateFetcher), _flightFetcher(flightFetcher), _logoStore(logoStore) {}
+                                     BaseLogoStore          *logoStore,
+                                     AirportNameStore       *airportNames)
+    : _stateFetcher(stateFetcher), _flightFetcher(flightFetcher),
+      _logoStore(logoStore), _airportNames(airportNames) {}
 
 size_t FlightDataFetcher::fetchFlights(std::vector<StateVector> &outStates,
                                        std::vector<FlightInfo> &outFlights)
@@ -101,14 +105,41 @@ size_t FlightDataFetcher::fetchFlights(std::vector<StateVector> &outStates,
             if (info.ident.length() == 0)
                 info.ident = s.callsign;
 
-            // Resolve human-readable aircraft type name (e.g. "A320neo") from CDN.
-            // Airline name and airport IATA codes come from hexdb directly.
+            // Resolve human-readable aircraft type names from the CDN — both the
+            // short form ("A320neo") and the full one ("Airbus A320neo"), which
+            // arrive in the same response, so the full name costs nothing extra.
             if (info.aircraft_code.length())
             {
                 String aircraftShort, aircraftFull;
                 if (fw.getAircraftName(info.aircraft_code, aircraftShort, aircraftFull))
+                {
                     if (aircraftShort.length())
                         info.aircraft_display_name_short = aircraftShort;
+                    if (aircraftFull.length())
+                        info.aircraft_display_name_full = aircraftFull;
+                }
+            }
+
+            // Resolve the airline name from the CDN.  hexdb supplies
+            // RegisteredOwners, which is the registered *owner* and is often a
+            // leasing company ("SMBC Aviation Capital") rather than the airline
+            // actually operating the flight, so the CDN name wins where it has an
+            // entry.  Whatever hexdb gave us stays as the fallback.
+            if (info.operator_icao.length())
+            {
+                String airlineFull;
+                if (fw.getAirlineName(info.operator_icao, airlineFull) && airlineFull.length())
+                    info.airline_display_name_full = airlineFull;
+            }
+
+            // Resolve short airport names (e.g. "London Heathrow") from the
+            // LittleFS table.  Offline and cheap, so it runs for every route
+            // source.  A miss is normal — unscheduled fields are not in the
+            // table — and the display falls back to the IATA / ICAO code.
+            if (_airportNames)
+            {
+                _airportNames->getAirportName(info.origin.code_icao,      info.origin.name);
+                _airportNames->getAirportName(info.destination.code_icao, info.destination.name);
             }
 
             // Only cache when AeroAPI responded successfully.  Transient failures

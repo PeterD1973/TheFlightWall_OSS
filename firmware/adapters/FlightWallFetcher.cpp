@@ -1,10 +1,12 @@
 /*
-Purpose: Look up human-friendly names and airport codes from the FlightWall CDN.
+Purpose: Look up human-friendly names from the FlightWall CDN.
 Responsibilities:
-- HTTPS GET small JSON blobs for airline names, aircraft type names, and airport IATA codes.
+- HTTPS GET small JSON blobs for airline names and aircraft type names.
 - Called by FlightDataFetcher on AeroAPI cache misses; results are then cached for 30 min.
-Inputs: Airline ICAO code, aircraft ICAO type code, or airport ICAO code.
-Outputs: Display name / IATA code strings via out parameters.
+Inputs: Airline ICAO code or aircraft ICAO type code.
+Outputs: Display name strings via out parameters.
+Note: the CDN has no airport endpoint — /oss/lookup/airport/{ICAO}.json returns
+404 — so airport names come from AirportNameStore (local LittleFS table) instead.
 */
 #include "adapters/FlightWallFetcher.h"
 #include "utils/TelnetLogger.h"
@@ -82,29 +84,5 @@ bool FlightWallFetcher::getAircraftName(const String &aircraftIcao,
         outDisplayNameFull = String(doc["display_name_full"].as<const char *>());
 
     return outDisplayNameShort.length() > 0 || outDisplayNameFull.length() > 0;
-}
-
-bool FlightWallFetcher::getAirportIata(const String &airportIcao, String &outIata)
-{
-    outIata = String("");
-    if (airportIcao.length() == 0)
-        return false;
-
-    String url = String(APIConfiguration::FLIGHTWALL_CDN_BASE_URL) +
-                 "/oss/lookup/airport/" + airportIcao + ".json";
-    String payload;
-    if (!httpGetJson(url, payload))
-        return false;
-
-    JsonDocument doc;
-    if (deserializeJson(doc, payload))
-        return false;
-
-    if (doc["code_iata"].is<const char *>())
-    {
-        outIata = String(doc["code_iata"].as<const char *>());
-        return outIata.length() > 0;
-    }
-    return false;
 }
 

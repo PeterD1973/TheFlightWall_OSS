@@ -18,6 +18,7 @@ static constexpr int kInset       = kOuterBorder + kGap;  // 2px
 static constexpr int kLogoGap  = 1;
 static constexpr int kLogoColW = AirlineLogo::WIDTH + kLogoGap;  // 33px
 
+// ── Detailed view (DISPLAY_VIEW_DETAILED) ────────────────────────────────────
 // Y offsets relative to textY (top of content area, after inset + 1px top pad)
 static constexpr int kLine1OffsetY = 0;   // Airline name  (size-1, 8px tall)
 static constexpr int kLine2OffsetY = 9;   // Route IATA    (size-2, 16px tall)
@@ -25,6 +26,17 @@ static constexpr int kLine3OffsetY = 25;  // Aircraft type (size-2, 16px tall)
 static constexpr int kLine3bOffsetY = 34;  // Aircraft reg   (size-1, only if non-empty)
 static constexpr int kLine4OffsetY  = 43;  // Telemetry 1   (size-1)
 static constexpr int kLine5OffsetY  = 51;  // Telemetry 2   (size-1)
+
+// ── Readable view (DISPLAY_VIEW_READABLE) ────────────────────────────────────
+// Three size-1 rows beside the logo, vertically centred against it, then two
+// full-width airport-name rows and a single telemetry row below.  Everything is
+// size-1: the names need every character the width allows.
+static constexpr int kReadLine1OffsetY  = 3;   // Airline name    (beside logo)
+static constexpr int kReadLine2OffsetY  = 12;  // Flight number   (beside logo)
+static constexpr int kReadLine3OffsetY  = 21;  // Aircraft type   (beside logo)
+static constexpr int kReadOriginOffsetY = 33;  // Origin airport name (full width)
+static constexpr int kReadDestOffsetY   = 42;  // Dest airport name   (full width)
+static constexpr int kReadTelemOffsetY  = 51;  // Telemetry       (full width)
 
 static constexpr int kCharW1 = 6;
 static constexpr int kCharH1 = 8;
@@ -111,6 +123,49 @@ static const uint8_t kAirplaneIcon[32][32] = {
 static uint8_t effectiveBrightness()
 {
     return isNightActive() ? g_config.night_brightness : g_config.display_brightness;
+}
+
+// True when the readable (names) layout is selected.
+static bool readableView()
+{
+    return g_config.display_view == DISPLAY_VIEW_READABLE;
+}
+
+// Pick the aircraft type label that reads best in maxChars.  The full name
+// ("Airbus A320neo") wins when it fits; otherwise the short one ("A320neo"),
+// which says more than a clipped "Airbus A32..." does.  Both views use this.
+static String aircraftLabel(const FlightInfo &f, int maxChars)
+{
+    if (f.aircraft_display_name_full.length() &&
+        (int)f.aircraft_display_name_full.length() <= maxChars)
+        return f.aircraft_display_name_full;
+
+    if (f.aircraft_display_name_short.length())
+        return f.aircraft_display_name_short;
+
+    // No short form to fall back on — a truncated long name still beats
+    // showing nothing, and truncate() at the call site handles it.
+    if (f.aircraft_display_name_full.length())
+        return f.aircraft_display_name_full;
+
+    return f.aircraft_code;
+}
+
+// Telemetry band geometry for the active view.  Both the full card redraw and
+// the in-place repaint that runs when fresh data arrives read this, so the two
+// paths can never disagree about which rows the band occupies.
+struct TelemetryLayout
+{
+    int16_t firstRowY;    // offset from textY to the first telemetry row
+    int16_t bandHeight;   // rows to clear for an in-place repaint
+    bool    hasSecondRow; // detailed view also shows heading / vertical rate
+};
+
+static TelemetryLayout activeTelemetryLayout()
+{
+    if (readableView())
+        return { kReadTelemOffsetY, kCharH1, false };
+    return { kLine4OffsetY, (int16_t)((kLine5OffsetY - kLine4OffsetY) + kCharH1), true };
 }
 
 NeoMatrixDisplay::NeoMatrixDisplay() {}
@@ -251,11 +306,14 @@ void NeoMatrixDisplay::drawDirectionArrow(int16_t x, int16_t y,
     }
 }
 
-String NeoMatrixDisplay::buildTelemetryLine1(const FlightInfo &f)
+String NeoMatrixDisplay::buildTelemetryLine1(const FlightInfo &f, bool compact)
 {
-    // Format: "36,100ft  494kt"
+    // Format: "36,100ft  494kts", or "36,100ft 494kt" when compact.
     // Altitude and speed only — heading moves to line 2.
-    // Worst case: "42,000ft  900kt" = 15 chars, well within the 20-char limit.
+    // The readable view shares its single row with the bearing arrow and the
+    // distance, which leaves 89px; the full string needs 96px and would lose
+    // the speed to truncation.  Compact drops a space and the trailing 's',
+    // giving a 14-char worst case ("42,000ft 900kt") that fits in 84px.
     String s;
     if (!isnan(f.baro_altitude))
     {
@@ -276,10 +334,9 @@ String NeoMatrixDisplay::buildTelemetryLine1(const FlightInfo &f)
     }
     if (!isnan(f.velocity))
     {
-        if (s.length()) s += "  ";
-        // s += String((int)round(f.velocity * 1.15078f)) + "mph";
-        s += String((int)round(f.velocity)) + "kts"; // remove mph conversion and display in knots.
-
+        if (s.length()) s += compact ? " " : "  ";
+        // Ground speed in knots — no mph conversion.
+        s += String((int)round(f.velocity)) + (compact ? "kt" : "kts");
     }
     return s.length() ? s : String("No data");
 }
@@ -333,9 +390,7 @@ void NeoMatrixDisplay::drawFlightText(int16_t x, int16_t y, int maxW,
     // Each can be individually disabled via config.  When one is disabled the
     // other is promoted to line 3 so the space is used efficiently.
     {
-        const String acft = f.aircraft_display_name_short.length() ? f.aircraft_display_name_short
-                          : f.aircraft_code.length()               ? f.aircraft_code
-                          : String();
+        const String acft = aircraftLabel(f, maxW / kCharW1);
 
         const bool wantType = g_config.show_aircraft_type && acft.length() > 0;
         const bool wantReg  = g_config.show_aircraft_registration && f.registration.length() > 0;
@@ -374,6 +429,61 @@ void NeoMatrixDisplay::drawFlightText(int16_t x, int16_t y, int maxW,
     drawTelemetryLines(y, f);
 }
 
+// Readable view: the three rows to the right of the logo — airline, flight
+// number, aircraft type.  All size-1; long names need the characters more than
+// they need the height.
+void NeoMatrixDisplay::drawFlightTextReadable(int16_t x, int16_t y, int maxW,
+                                              const FlightInfo &f, uint16_t color)
+{
+    const int maxChars = maxW / kCharW1;
+
+    const String airline = f.airline_display_name_full.length() ? f.airline_display_name_full
+                         : f.operator_iata.length()             ? f.operator_iata
+                         : f.operator_icao.length()             ? f.operator_icao
+                         :                                        f.operator_code;
+    if (airline.length())
+        drawTextLine(x, y + kReadLine1OffsetY, truncate(airline, maxChars), color, 1);
+
+    const String flight = f.ident_iata.length() ? f.ident_iata : f.ident;
+    if (flight.length())
+        drawTextLine(x, y + kReadLine2OffsetY, truncate(flight, maxChars), color, 1);
+
+    const String aircraft = aircraftLabel(f, maxChars);
+    if (aircraft.length())
+        drawTextLine(x, y + kReadLine3OffsetY, truncate(aircraft, maxChars), color, 1);
+}
+
+// Readable view: the two full-width airport rows below the logo.  The
+// destination carries a right-pointing arrow so the two names cannot be
+// confused; the origin is indented to match so they stay left-aligned.
+void NeoMatrixDisplay::drawRouteNames(int16_t textY, const FlightInfo &f, uint16_t color)
+{
+    const int16_t x        = kInset + kArrowW + kArrowGap;
+    const int     maxChars = (int)(_matrixWidth - kInset - x) / kCharW1;
+
+    // Fall back name → IATA → ICAO so a row missing from the airport table
+    // degrades to the detailed view's content instead of going blank.
+    auto label = [](const AirportInfo &a) -> String {
+        if (a.name.length())      return a.name;
+        if (a.code_iata.length()) return a.code_iata;
+        return a.code_icao;
+    };
+
+    const String origin = label(f.origin);
+    const String dest   = label(f.destination);
+
+    if (origin.length())
+        drawTextLine(x, textY + kReadOriginOffsetY, truncate(origin, maxChars), color, 1);
+
+    if (dest.length())
+    {
+        // kDirectionArrows[2] is the east-pointing arrow — reused here as a
+        // plain "to" marker, unrelated to the aircraft's bearing.
+        drawDirectionArrow(kInset, textY + kReadDestOffsetY, 2, color);
+        drawTextLine(x, textY + kReadDestOffsetY, truncate(dest, maxChars), color, 1);
+    }
+}
+
 // Draw lines 4 & 5 (altitude/speed and heading/vspeed/distance) at the
 // standard Y positions relative to textY.  Both full-card renders and
 // in-place telemetry updates call this.
@@ -389,24 +499,62 @@ void NeoMatrixDisplay::drawTelemetryLines(int16_t textY, const FlightInfo &f)
                                              g_config.text_color_b);
     const uint16_t grey  = _matrix->color565(100, 100, 100);
 
+    const TelemetryLayout tl = activeTelemetryLayout();
+    const bool   hasArrow = !isnan(f.bearing_deg);
+    const int8_t sector   = hasArrow ? bearingToSector(f.bearing_deg) : 0;
+
+    String distStr;
+    if (!isnan(f.distance_km))
+        distStr = String((int)round(f.distance_km * 0.621371f)) + "mi";
+    const int distW = (int)distStr.length() * kCharW1;
+
+    if (!tl.hasSecondRow)
+    {
+        // Readable view: one row only — altitude and speed on the left, with the
+        // bearing arrow and distance sharing the right edge.  Heading and
+        // vertical rate are dropped; they are the least human-readable values
+        // on the card and the row budget is spent on airport names instead.
+        //
+        // Altitude and speed are the point of this row, so they are laid out
+        // first and the decorations have to fit around them: a wide distance
+        // (a large search radius puts three digits here) drops the arrow rather
+        // than truncating the numbers.
+        const int16_t rowY  = textY + tl.firstRowY;
+        const String  line  = buildTelemetryLine1(f, /*compact=*/true);
+        const int     textW = (int)line.length() * kCharW1;
+        const int16_t limit = (int16_t)(btX + textW + kArrowGap);  // text's right edge
+
+        int16_t cursor = rightEdge;
+        if (distStr.length() && cursor - (int16_t)distW >= limit)
+        {
+            cursor -= (int16_t)distW;
+            drawTextLine(cursor, rowY, distStr, grey, 1);
+            cursor -= kArrowGap;
+        }
+        if (hasArrow && cursor - kArrowW >= limit)
+        {
+            cursor -= kArrowW;
+            drawDirectionArrow(cursor, rowY, (uint8_t)sector, grey);
+        }
+
+        drawTextLine(btX, rowY, truncate(line, btW / kCharW1), color, 1);
+        return;
+    }
+
     // Line 4: Altitude  Speed  [bearing arrow right-aligned]
-    const bool hasArrow  = !isnan(f.bearing_deg);
     const int  line4MaxW = btW - (hasArrow ? kArrowW + kArrowGap : 0);
     drawTextLine(btX, textY + kLine4OffsetY,
                  truncate(buildTelemetryLine1(f), line4MaxW / kCharW1), color, 1);
     if (hasArrow)
         drawDirectionArrow(rightEdge - kArrowW, textY + kLine4OffsetY,
-                           bearingToSector(f.bearing_deg), grey);
+                           (uint8_t)sector, grey);
 
     // Line 5: Heading*  VSpeed  [distance right-aligned]
-    String distStr;
-    if (!isnan(f.distance_km))
-        distStr = String((int)round(f.distance_km * 0.621371f)) + "mi";
-    const int line5MaxW = btW - (int)distStr.length() * kCharW1;
+    const int line5MaxW = btW - distW;
     drawTextLine(btX, textY + kLine5OffsetY,
                  truncate(buildTelemetryLine2(f), line5MaxW / kCharW1), color, 1);
     if (distStr.length())
-        drawTextLine(rightEdge - (int16_t)((int)distStr.length() * kCharW1),
+        drawTextLine(rightEdge - (int16_t)distW,
                      textY + kLine5OffsetY, distStr, grey, 1);
 }
 
@@ -414,10 +562,10 @@ void NeoMatrixDisplay::drawTelemetryLines(int16_t textY, const FlightInfo &f)
 // The rest of the card (logo, airline, route, aircraft) is untouched.
 void NeoMatrixDisplay::updateTelemetryLines(const FlightInfo &f)
 {
+    const TelemetryLayout tl = activeTelemetryLayout();
     const int16_t textY = kInset + 1;
-    const int16_t lineY = textY + kLine4OffsetY;           // first pixel of line 4
-    const int16_t lineH = (kLine5OffsetY - kLine4OffsetY)  // gap between lines
-                        + kCharH1;                          // height of line 5
+    const int16_t lineY = textY + tl.firstRowY;
+    const int16_t lineH = tl.bandHeight;
 
     // Black out the telemetry band
     _matrix->fillRect(0, lineY, (int16_t)_matrixWidth, lineH, 0);
@@ -448,9 +596,13 @@ void NeoMatrixDisplay::displaySingleFlightCard(const FlightInfo &f)
 
     const int16_t textY = kInset + 1;  // 1px top pad within content area
 
-    // Logo/icon: vertically centred within the top three-line text block
+    // Logo/icon: in the detailed view it is centred against the 41px top text
+    // block; in the readable view the three 8px rows beside it are centred
+    // against the logo instead, so the logo sits flush with the content top.
     const int16_t topBlockH = kLine3OffsetY + kCharH2;  // 41px
-    const int16_t iconY     = textY + (topBlockH - (int16_t)AirlineLogo::HEIGHT) / 2;
+    const int16_t iconY     = readableView()
+                            ? textY
+                            : textY + (topBlockH - (int16_t)AirlineLogo::HEIGHT) / 2;
 
     if (!f.airline_logo_rgb565.empty())
         drawLogo(kInset, iconY, f.airline_logo_rgb565);
@@ -458,8 +610,17 @@ void NeoMatrixDisplay::displaySingleFlightCard(const FlightInfo &f)
         drawAirplaneIcon(kInset, iconY, _matrix->color565(0, 100, 255));
 
     // Text in the right column
-    const int cW    = _matrixWidth - 2 * kInset;
-    drawFlightText(kInset + kLogoColW, textY, cW - kLogoColW, f, color);
+    const int cW = _matrixWidth - 2 * kInset;
+    if (readableView())
+    {
+        drawFlightTextReadable(kInset + kLogoColW, textY, cW - kLogoColW, f, color);
+        drawRouteNames(textY, f, color);
+        drawTelemetryLines(textY, f);
+    }
+    else
+    {
+        drawFlightText(kInset + kLogoColW, textY, cW - kLogoColW, f, color);
+    }
 }
 
 void NeoMatrixDisplay::displayFlights(const std::vector<FlightInfo> &flights)
@@ -480,6 +641,16 @@ void NeoMatrixDisplay::displayFlights(const std::vector<FlightInfo> &flights)
     {
         _lastFlip = g_config.display_flip;
         _matrix->setRotation(g_config.display_flip ? 2 : 0);
+        _needsFullRedraw = true;
+        _needsTelemetryUpdate = false;
+    }
+
+    // Apply view changes from the web UI.  Without this the old layout stays on
+    // screen until the next cycle advance, and a telemetry-only repaint would
+    // clear the new view's band using the old view's geometry.
+    if (g_config.display_view != _lastView)
+    {
+        _lastView = g_config.display_view;
         _needsFullRedraw = true;
         _needsTelemetryUpdate = false;
     }

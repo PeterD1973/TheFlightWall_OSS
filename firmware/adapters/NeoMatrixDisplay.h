@@ -42,6 +42,8 @@ private:
 
     uint8_t _lastBrightness = 0;
     bool    _lastFlip       = false;
+    // Layout the card on screen was drawn with; a change forces a full redraw.
+    uint8_t _lastView       = 0;
 
     void drawTextLine(int16_t x, int16_t y, const String &text, uint16_t color, uint8_t size = 1);
     // Like drawTextLine but drops from preferredSize to size-1 if the text won't fit in maxW
@@ -57,7 +59,13 @@ private:
     // Clear just the telemetry rows and redraw them in-place.
     void updateTelemetryLines(const FlightInfo &f);
     void drawFlightText(int16_t x, int16_t y, int maxW, const FlightInfo &f, uint16_t color);
-    String buildTelemetryLine1(const FlightInfo &f);
+    // Readable view: rows beside the logo, and the two full-width airport rows.
+    void drawFlightTextReadable(int16_t x, int16_t y, int maxW,
+                                const FlightInfo &f, uint16_t color);
+    void drawRouteNames(int16_t textY, const FlightInfo &f, uint16_t color);
+    // compact drops a space and the trailing 's' on the speed unit, for the
+    // readable view's single telemetry row.
+    String buildTelemetryLine1(const FlightInfo &f, bool compact = false);
     String buildTelemetryLine2(const FlightInfo &f);
     String truncate(const String &text, int maxChars);
     void displaySingleFlightCard(const FlightInfo &f);

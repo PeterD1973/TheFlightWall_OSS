@@ -3,10 +3,11 @@
 Purpose: Adapt OpenSkyFetcher::fetchFlightRoute() as a BaseFlightFetcher so it
 can slot into the FallbackFlightFetcher chain as a third-tier route source.
 
-Only fills origin/destination ICAO and IATA codes — registration, aircraft type,
-and operator fields are left empty (those come from hexdb in the primary tier).
-IATA codes are resolved from the local PROGMEM table (IcaoIataTable.h) rather
-than making additional network calls.
+Fills origin/destination ICAO and IATA codes, plus the operator ICAO code
+derived from the callsign prefix — registration and aircraft type are left empty
+(those come from hexdb in the primary tier).  IATA codes are resolved from the
+local PROGMEM table (IcaoIataTable.h) rather than making additional network
+calls, and this adapter makes no network calls of its own beyond OpenSky.
 
 Requires:
   - OpenSky OAuth credentials configured (opensky_client_id / opensky_client_secret)
@@ -15,7 +16,6 @@ Requires:
 
 #include "interfaces/BaseFlightFetcher.h"
 #include "adapters/OpenSkyFetcher.h"
-#include "adapters/FlightWallFetcher.h"
 #include "config/IcaoIataTable.h"
 #include "models/FlightInfo.h"
 #include "utils/TelnetLogger.h"
@@ -53,9 +53,10 @@ public:
         }
 
         // Extract the ICAO airline code from the callsign prefix (letters before
-        // the first digit: "MAY1234" → "MAY") and look up the full name from the
-        // FlightWall CDN.  This fills the gap that the OpenSky flights endpoint
-        // doesn't provide airline identity data.
+        // the first digit: "MAY1234" → "MAY").  This fills the gap that the
+        // OpenSky flights endpoint doesn't provide airline identity data.
+        // FlightDataFetcher turns this code into a display name afterwards, for
+        // every route source alike — don't look the name up here as well.
         if (outInfo.operator_icao.length() == 0)
         {
             String prefix;
@@ -65,14 +66,7 @@ public:
                 prefix += callsign[i];
             }
             if (prefix.length() >= 2)
-            {
                 outInfo.operator_icao = prefix;
-                if (outInfo.airline_display_name_full.length() == 0)
-                {
-                    FlightWallFetcher fw;
-                    fw.getAirlineName(prefix, outInfo.airline_display_name_full);
-                }
-            }
         }
 
         Log.printf("OpenSkyRouteFetcher: %s  %s(%s)→%s(%s)\n",
