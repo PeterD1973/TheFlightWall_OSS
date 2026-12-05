@@ -728,6 +728,14 @@ const char kHtmlPage[] =
 "function da(x,y,si){"
 "  for(var r=0;r<7;r++){var b=AR[si][r];for(var c=0;c<7;c++)if((b>>(6-c))&1)px(x+c,y+r);}"
 "}"
+// Mirrors aircraftLabel() in NeoMatrixDisplay.cpp: full name when it fits in
+// m characters, else the short one rather than a clipped long one.
+"function acft(d,m){"
+"  var f=d.aircraft_name_full||'',s=d.aircraft_name||'';"
+"  if(f&&f.length<=m)return f;"
+"  if(s)return s;"
+"  return f;"
+"}"
 "function bsec(deg){"
 "  var cd={N:0,NNE:22.5,NE:45,ENE:67.5,E:90,ESE:112.5,SE:135,SSE:157.5,"
 "          S:180,SSW:202.5,SW:225,WSW:247.5,W:270,WNW:292.5,NW:315,NNW:337.5};"
@@ -785,7 +793,7 @@ const char kHtmlPage[] =
 "    var tr=function(s,m){return s.length<=m?s:(m<=3?s.substring(0,m):s.substring(0,m-3)+'...');};"
 "    ds(tX,tY+3,tr(d.airline_name||'',rC),1);"
 "    ds(tX,tY+12,tr(d.ident_iata||d.ident||'',rC),1);"
-"    ds(tX,tY+21,tr(d.aircraft_name_full||d.aircraft_name||'',rC),1);"
+"    ds(tX,tY+21,tr(acft(d,rC),rC),1);"
 // Airport rows: indented past a 7px arrow drawn on the destination row only
 "    var aX=kI+7+2,aC=Math.floor((128-kI-aX)/6);"
 "    ds(aX,tY+33,tr(d.origin_name||d.origin||'',aC),1);"
@@ -811,7 +819,7 @@ const char kHtmlPage[] =
 "  var sT=document.getElementById('show_aircraft_type').checked;"
 "  var sR=document.getElementById('show_aircraft_registration').checked;"
 "  var sw=document.getElementById('swap_aircraft_type_reg').checked;"
-"  var ac=d.aircraft_name||'',rg=d.registration||'';"
+"  var ac=acft(d,Math.floor(tW/6)),rg=d.registration||'';"
 "  var l3='',l3b='';"
 "  if(sT&&sR){l3=sw?rg:ac;l3b=sw?ac:rg;}else if(sT){l3=ac;}else if(sR){l3=rg;}"
 "  if(l3.length)df(tX,tY+25,l3,tW,1);"

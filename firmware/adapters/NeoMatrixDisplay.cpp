@@ -131,6 +131,26 @@ static bool readableView()
     return g_config.display_view == DISPLAY_VIEW_READABLE;
 }
 
+// Pick the aircraft type label that reads best in maxChars.  The full name
+// ("Airbus A320neo") wins when it fits; otherwise the short one ("A320neo"),
+// which says more than a clipped "Airbus A32..." does.  Both views use this.
+static String aircraftLabel(const FlightInfo &f, int maxChars)
+{
+    if (f.aircraft_display_name_full.length() &&
+        (int)f.aircraft_display_name_full.length() <= maxChars)
+        return f.aircraft_display_name_full;
+
+    if (f.aircraft_display_name_short.length())
+        return f.aircraft_display_name_short;
+
+    // No short form to fall back on — a truncated long name still beats
+    // showing nothing, and truncate() at the call site handles it.
+    if (f.aircraft_display_name_full.length())
+        return f.aircraft_display_name_full;
+
+    return f.aircraft_code;
+}
+
 // Telemetry band geometry for the active view.  Both the full card redraw and
 // the in-place repaint that runs when fresh data arrives read this, so the two
 // paths can never disagree about which rows the band occupies.
@@ -370,9 +390,7 @@ void NeoMatrixDisplay::drawFlightText(int16_t x, int16_t y, int maxW,
     // Each can be individually disabled via config.  When one is disabled the
     // other is promoted to line 3 so the space is used efficiently.
     {
-        const String acft = f.aircraft_display_name_short.length() ? f.aircraft_display_name_short
-                          : f.aircraft_code.length()               ? f.aircraft_code
-                          : String();
+        const String acft = aircraftLabel(f, maxW / kCharW1);
 
         const bool wantType = g_config.show_aircraft_type && acft.length() > 0;
         const bool wantReg  = g_config.show_aircraft_registration && f.registration.length() > 0;
@@ -430,11 +448,7 @@ void NeoMatrixDisplay::drawFlightTextReadable(int16_t x, int16_t y, int maxW,
     if (flight.length())
         drawTextLine(x, y + kReadLine2OffsetY, truncate(flight, maxChars), color, 1);
 
-    // Prefer the full type name ("Airbus A320neo") over the short one here —
-    // this view has the width for it and the detailed view already shows "A320neo".
-    const String aircraft = f.aircraft_display_name_full.length()  ? f.aircraft_display_name_full
-                          : f.aircraft_display_name_short.length() ? f.aircraft_display_name_short
-                          :                                          f.aircraft_code;
+    const String aircraft = aircraftLabel(f, maxChars);
     if (aircraft.length())
         drawTextLine(x, y + kReadLine3OffsetY, truncate(aircraft, maxChars), color, 1);
 }
