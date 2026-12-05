@@ -12,10 +12,11 @@ This fork contains the following enhancements:
 
 1) A much expanded and cleaned up list of airlines for creation of logos
 2) Addition of a minimum altitude filter, configurable at runtime, to filter ac on the ground
-3) Aadditional logging to track API call consumption
+3) Additional logging to track API call consumption
 4) A nicer default aircraft logo for instances when the airline lookup doesn't find a match
 5) More nuanced combination of ADSB and HexDB data to still display flights when full route
    information cannot be found.
+6) A more readable alternative view showing full airport names.
 
 The original project has an official product available:
 
