@@ -182,6 +182,7 @@ void WebConfig::handleGetConfig(WiFiClient &c)
     doc["swap_aircraft_type_reg"]        = g_config.swap_aircraft_type_reg;
     doc["screen_facing"]                 = String(g_config.screen_facing);
     doc["display_flip"]                  = g_config.display_flip;
+    doc["panel_color_order"]             = g_config.panel_color_order;
     doc["night_mode_enabled"]            = g_config.night_mode_enabled;
     doc["night_start_minutes"]           = g_config.night_start_minutes;
     doc["night_end_minutes"]             = g_config.night_end_minutes;
@@ -254,6 +255,11 @@ void WebConfig::handlePostConfig(WiFiClient &c, const Req &r)
     g_config.screen_facing[sizeof(g_config.screen_facing) - 1] = '\0';
 
     g_config.display_flip          = doc["display_flip"]          | g_config.display_flip;
+    {
+        const int o = doc["panel_color_order"] | (int)g_config.panel_color_order;
+        if (o >= PANEL_COLOR_ORDER_RGB && o <= PANEL_COLOR_ORDER_BGR)
+            g_config.panel_color_order = (uint8_t)o;
+    }
     g_config.night_mode_enabled    = doc["night_mode_enabled"]    | g_config.night_mode_enabled;
     g_config.night_start_minutes   = (uint16_t)(doc["night_start_minutes"] | (int)g_config.night_start_minutes);
     g_config.night_end_minutes     = (uint16_t)(doc["night_end_minutes"]   | (int)g_config.night_end_minutes);
@@ -545,6 +551,15 @@ const char kHtmlPage[] =
 "<label class=\"ck\"><input type=\"checkbox\" id=\"show_aircraft_registration\">Show aircraft registration</label>"
 "<label class=\"ck\"><input type=\"checkbox\" id=\"swap_aircraft_type_reg\">&nbsp;&nbsp;&#8627; Swap order (reg above type)</label>"
 "<label class=\"ck\"><input type=\"checkbox\" id=\"display_flip\">Flip display 180&#176; (USB on opposite side)</label>"
+"<div class=\"f\"><label>Panel colour order <small>(only change if colours are wrong)</small></label>"
+"<select id=\"panel_color_order\">"
+"<option value=\"0\">RGB &mdash; standard</option>"
+"<option value=\"1\">RBG &mdash; green and blue swapped</option>"
+"<option value=\"2\">GRB</option>"
+"<option value=\"3\">GBR</option>"
+"<option value=\"4\">BRG</option>"
+"<option value=\"5\">BGR &mdash; red and blue swapped</option>"
+"</select></div>"
 "<h2>Night mode</h2>"
 "<label class=\"ck\"><input type=\"checkbox\" id=\"night_mode_enabled\">Enable night dimming</label>"
 "<div class=\"r2\">"
@@ -623,7 +638,7 @@ const char kHtmlPage[] =
 "['display_brightness','text_color_r','text_color_g','text_color_b',"
 "'fetch_interval_seconds','local_fetch_interval_seconds','display_cycle_seconds',"
 "'aeroapi_cache_ttl_seconds','aeroapi_fail_cache_ttl_seconds',"
-"'night_brightness'].forEach(function(k){d[k]=parseInt(document.getElementById(k).value);});"
+"'night_brightness','panel_color_order'].forEach(function(k){d[k]=parseInt(document.getElementById(k).value);});"
 "['display_nearest_only','display_border','show_flight_number_with_logo',"
 "'show_aircraft_type','show_aircraft_registration','swap_aircraft_type_reg',"
 "'display_flip','night_mode_enabled','opensky_priority'].forEach(function(k){d[k]=document.getElementById(k).checked;});"

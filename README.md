@@ -174,6 +174,7 @@ The Web Interface allows a variety of options to be set, shows an approximation 
  - Show Aircraft Registration
  - Swap Order: Show Registration above Type
  - Flip display 180° 
+ - Panel Colour Order: leave on RGB unless colours come out wrong. HUB75 panels do not all wire their red, green and blue data lines in the same order, and a mismatch leaves white text looking correct while turning every other colour into something else — a BGR panel renders blue as orange. If the logos are the wrong colours, try the other orders until they look right.
  - Enable Night Dimming: When brightness set to 0, no API calls are made
  - Fetch Interval Local: Tar1090 updates can update the current flight details (Speed, heading etc)
  - Fetch Interval OpenSky

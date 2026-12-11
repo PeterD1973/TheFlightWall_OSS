@@ -38,6 +38,7 @@ static void applyDefaults(RuntimeConfig &c)
     // breaks the build for anyone whose local copy predates it.
     c.display_view               = DISPLAY_VIEW_DETAILED;
     c.display_flip               = false;
+    c.panel_color_order          = PANEL_COLOR_ORDER_RGB;
     c.night_mode_enabled         = false;
     c.night_start_minutes        = 22 * 60;   // 22:00
     c.night_end_minutes          =  7 * 60;   // 07:00
@@ -98,6 +99,9 @@ void loadConfig()
     g_config.screen_facing[sizeof(g_config.screen_facing) - 1] = '\0';
 
     g_config.display_flip           = p.getBool("flip",     g_config.display_flip);
+    g_config.panel_color_order      = (uint8_t)p.getUInt("pcorder", g_config.panel_color_order);
+    if (g_config.panel_color_order > PANEL_COLOR_ORDER_BGR)
+        g_config.panel_color_order = PANEL_COLOR_ORDER_RGB;
     g_config.night_mode_enabled     = p.getBool("night_en", g_config.night_mode_enabled);
     g_config.night_start_minutes    = (uint16_t)p.getUInt("night_s",  g_config.night_start_minutes);
     g_config.night_end_minutes      = (uint16_t)p.getUInt("night_e",  g_config.night_end_minutes);
@@ -163,6 +167,7 @@ void saveConfig()
     p.putString("facing", String(g_config.screen_facing));
 
     p.putBool("flip",     g_config.display_flip);
+    p.putUInt("pcorder",  g_config.panel_color_order);
     p.putBool("night_en", g_config.night_mode_enabled);
     p.putUInt("night_s",  g_config.night_start_minutes);
     p.putUInt("night_e",  g_config.night_end_minutes);

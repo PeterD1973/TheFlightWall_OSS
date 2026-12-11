@@ -24,6 +24,21 @@ enum DisplayView : uint8_t
     DISPLAY_VIEW_READABLE = 1,  // names:  airline, aircraft type, airport names
 };
 
+// Order in which a HUB75 panel's three data lines are wired to its red, green
+// and blue LEDs.  Most panels are RGB, but plenty are not, and a mismatch is
+// invisible on white (R=G=B) while turning every other colour into something
+// else — a BGR panel renders blue as orange.  NeoMatrixDisplay permutes every
+// colour it emits to match, so a new panel is a config change, not a code one.
+enum PanelColorOrder : uint8_t
+{
+    PANEL_COLOR_ORDER_RGB = 0,  // standard
+    PANEL_COLOR_ORDER_RBG = 1,  // green and blue crossed
+    PANEL_COLOR_ORDER_GRB = 2,
+    PANEL_COLOR_ORDER_GBR = 3,
+    PANEL_COLOR_ORDER_BRG = 4,
+    PANEL_COLOR_ORDER_BGR = 5,  // red and blue crossed
+};
+
 struct RuntimeConfig
 {
     // Location
@@ -45,6 +60,7 @@ struct RuntimeConfig
     bool     swap_aircraft_type_reg;      // swap order: reg on line 3, type on line 3b
     char     screen_facing[8];           // e.g. "N", "NNW" — null-terminated
     bool     display_flip;               // true = rotate 180° (USB on opposite side)
+    uint8_t  panel_color_order;          // PanelColorOrder: how the panel wires R/G/B
 
     // Night mode — optional time-based brightness reduction
     bool     night_mode_enabled;
