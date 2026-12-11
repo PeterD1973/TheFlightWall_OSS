@@ -45,6 +45,11 @@ private:
     // Layout the card on screen was drawn with; a change forces a full redraw.
     uint8_t _lastView       = 0;
 
+    // Permute a colour to match how this panel wires its R/G/B data lines.
+    // Every colour the class emits goes through one of these two.
+    uint16_t panelColor(uint8_t r, uint8_t g, uint8_t b) const;
+    uint16_t panelColor565(uint16_t rgb565) const;
+
     void drawTextLine(int16_t x, int16_t y, const String &text, uint16_t color, uint8_t size = 1);
     // Like drawTextLine but drops from preferredSize to size-1 if the text won't fit in maxW
     void drawTextLineFit(int16_t x, int16_t y, const String &text, int maxW,

@@ -248,6 +248,46 @@ void NeoMatrixDisplay::drawOuterBorder(uint16_t color)
         _matrix->drawRect(t, t, _matrixWidth - 2 * t, _matrixHeight - 2 * t, color);
 }
 
+// ── Panel colour order ───────────────────────────────────────────────────────
+// Some HUB75 panels wire their three data lines to the red, green and blue
+// LEDs in a different order than the library drives them, so a colour asked
+// for in RGB lands on the wrong LEDs: a BGR-wired panel renders a request for
+// blue as orange.  White (R=G=B) is unaffected, which is what makes a
+// mismatched panel so easy to misread as a dead colour channel.
+//
+// Every colour this class emits is permuted here to match how the panel is
+// actually wired, so swapping panels is a config change rather than a code
+// change.  g_config.panel_color_order names the panel's own line order, so
+// the arguments are simply handed to color565() in that order.
+uint16_t NeoMatrixDisplay::panelColor(uint8_t r, uint8_t g, uint8_t b) const
+{
+    switch (g_config.panel_color_order)
+    {
+        case PANEL_COLOR_ORDER_RBG: return _matrix->color565(r, b, g);
+        case PANEL_COLOR_ORDER_GRB: return _matrix->color565(g, r, b);
+        case PANEL_COLOR_ORDER_GBR: return _matrix->color565(g, b, r);
+        case PANEL_COLOR_ORDER_BRG: return _matrix->color565(b, r, g);
+        case PANEL_COLOR_ORDER_BGR: return _matrix->color565(b, g, r);
+        case PANEL_COLOR_ORDER_RGB:
+        default:                    return _matrix->color565(r, g, b);
+    }
+}
+
+// panelColor() for a colour that is already packed RGB565 — the logo blobs.
+// The channels are widened back to 8 bits first: green occupies 6 bits and
+// cannot simply be shifted into one of the 5-bit slots.
+uint16_t NeoMatrixDisplay::panelColor565(uint16_t c) const
+{
+    if (g_config.panel_color_order == PANEL_COLOR_ORDER_RGB)
+        return c;
+    const uint8_t r5 = (c >> 11) & 0x1F;
+    const uint8_t g6 = (c >>  5) & 0x3F;
+    const uint8_t b5 =  c        & 0x1F;
+    return panelColor((uint8_t)((r5 << 3) | (r5 >> 2)),
+                      (uint8_t)((g6 << 2) | (g6 >> 4)),
+                      (uint8_t)((b5 << 3) | (b5 >> 2)));
+}
+
 void NeoMatrixDisplay::drawLogo(int16_t originX, int16_t originY,
                                 const std::vector<uint16_t> &pixels)
 {
@@ -259,14 +299,10 @@ void NeoMatrixDisplay::drawLogo(int16_t originX, int16_t originY,
             uint16_t c = pixels[row * AirlineLogo::WIDTH + col];
             if (c == kTransparentRGB565) continue;
 
-            // PNG sources (Airhex CDN and most online converters) emit pixels
-            // whose R and B channels are swapped relative to the RGB565 bit
-            // layout this display expects (R in bits 15:11, B in bits 4:0).
-            // Swap them here so the stored .bin files don't need re-generation.
-            uint16_t r = (c >> 11) & 0x1F;
-            uint16_t g = (c >>  5) & 0x3F;
-            uint16_t b =  c        & 0x1F;
-            c = (b << 11) | (g << 5) | r;
+            // Stored blobs are standard RGB565 (R in bits 15:11), as written
+            // by tools/build_logos_local.py.  Any correction for how this
+            // particular panel wires its data lines happens in one place.
+            c = panelColor565(c);
 
             int16_t px = originX + col, py = originY + row;
             if (px < 0 || px >= (int16_t)_matrixWidth  ||
@@ -494,10 +530,10 @@ void NeoMatrixDisplay::drawTelemetryLines(int16_t textY, const FlightInfo &f)
     const int     btW      = _matrixWidth - 2 * kInset;
     const int16_t rightEdge = (int16_t)(_matrixWidth - kInset);
 
-    const uint16_t color = _matrix->color565(g_config.text_color_r,
-                                             g_config.text_color_g,
-                                             g_config.text_color_b);
-    const uint16_t grey  = _matrix->color565(100, 100, 100);
+    const uint16_t color = panelColor(g_config.text_color_r,
+                                      g_config.text_color_g,
+                                      g_config.text_color_b);
+    const uint16_t grey  = panelColor(100, 100, 100);
 
     const TelemetryLayout tl = activeTelemetryLayout();
     const bool   hasArrow = !isnan(f.bearing_deg);
@@ -573,7 +609,7 @@ void NeoMatrixDisplay::updateTelemetryLines(const FlightInfo &f)
     // Restore the left/right border pixels within that band if border is on
     if (g_config.display_border)
     {
-        const uint16_t white = _matrix->color565(255, 255, 255);
+        const uint16_t white = panelColor(255, 255, 255);
         for (int16_t y = lineY; y < lineY + lineH; ++y)
         {
             _matrix->drawPixel(0, y, white);
@@ -586,10 +622,10 @@ void NeoMatrixDisplay::updateTelemetryLines(const FlightInfo &f)
 
 void NeoMatrixDisplay::displaySingleFlightCard(const FlightInfo &f)
 {
-    const uint16_t color = _matrix->color565(g_config.text_color_r,
-                                             g_config.text_color_g,
-                                             g_config.text_color_b);
-    const uint16_t white = _matrix->color565(255, 255, 255);
+    const uint16_t color = panelColor(g_config.text_color_r,
+                                      g_config.text_color_g,
+                                      g_config.text_color_b);
+    const uint16_t white = panelColor(255, 255, 255);
 
     if (g_config.display_border)
         drawOuterBorder(white);
@@ -607,7 +643,7 @@ void NeoMatrixDisplay::displaySingleFlightCard(const FlightInfo &f)
     if (!f.airline_logo_rgb565.empty())
         drawLogo(kInset, iconY, f.airline_logo_rgb565);
     else
-        drawAirplaneIcon(kInset, iconY, _matrix->color565(0, 100, 255));
+        drawAirplaneIcon(kInset, iconY, panelColor(0, 100, 255));
 
     // Text in the right column
     const int cW = _matrixWidth - 2 * kInset;
@@ -730,7 +766,7 @@ void NeoMatrixDisplay::displayLoadingScreen()
 
     if (g_config.display_border)
     {
-        const uint16_t borderColor = _matrix->color565(255, 255, 255);
+        const uint16_t borderColor = panelColor(255, 255, 255);
         drawOuterBorder(borderColor);
     }
 
@@ -739,9 +775,9 @@ void NeoMatrixDisplay::displayLoadingScreen()
     const int16_t x = (_matrixWidth  - textWidth) / 2;
     const int16_t y = (_matrixHeight - kCharH1)   / 2 - 2;
 
-    const uint16_t textColor = _matrix->color565(g_config.text_color_r,
-                                                  g_config.text_color_g,
-                                                  g_config.text_color_b);
+    const uint16_t textColor = panelColor(g_config.text_color_r,
+                                          g_config.text_color_g,
+                                          g_config.text_color_b);
     drawTextLine(x, y, loadingText, textColor, 1);
 }
 
@@ -752,9 +788,9 @@ void NeoMatrixDisplay::displayMessage(const String &message)
 
     _matrix->fillScreen(0);
 
-    const uint16_t textColor = _matrix->color565(g_config.text_color_r,
-                                                  g_config.text_color_g,
-                                                  g_config.text_color_b);
+    const uint16_t textColor = panelColor(g_config.text_color_r,
+                                          g_config.text_color_g,
+                                          g_config.text_color_b);
     const int maxCols = _matrixWidth / kCharW1;
     const int16_t y   = (_matrixHeight - kCharH1) / 2;
     drawTextLine(0, y, truncate(message, maxCols), textColor, 1);
