@@ -50,6 +50,48 @@ void WifiProvisioner::clearCredentials()
 }
 
 // ────────────────────────────────────────────────────────────────────────────
+// Failure and boot counters
+// ────────────────────────────────────────────────────────────────────────────
+
+uint32_t WifiProvisioner::recordFailure()
+{
+    Preferences p;
+    if (!p.begin(kNS, /*readOnly=*/false)) return 0;
+    const uint32_t n = p.getUInt("failcnt", 0) + 1;
+    p.putUInt("failcnt", n);
+    p.end();
+    return n;
+}
+
+void WifiProvisioner::clearFailures()
+{
+    Preferences p;
+    if (!p.begin(kNS, /*readOnly=*/false)) return;
+    if (p.getUInt("failcnt", 0) != 0)   // skip a pointless flash write
+        p.putUInt("failcnt", 0);
+    p.end();
+}
+
+uint32_t WifiProvisioner::noteBoot()
+{
+    Preferences p;
+    if (!p.begin(kNS, /*readOnly=*/false)) return 0;
+    const uint32_t n = p.getUInt("bootcnt", 0) + 1;
+    p.putUInt("bootcnt", n);
+    p.end();
+    return n;
+}
+
+void WifiProvisioner::markBootStable()
+{
+    Preferences p;
+    if (!p.begin(kNS, /*readOnly=*/false)) return;
+    if (p.getUInt("bootcnt", 0) != 0)   // skip a pointless flash write
+        p.putUInt("bootcnt", 0);
+    p.end();
+}
+
+// ────────────────────────────────────────────────────────────────────────────
 // HTTP helpers
 // ────────────────────────────────────────────────────────────────────────────
 
@@ -221,7 +263,7 @@ String WifiProvisioner::buildSavedPage(const String &ssid)
 // Main provisioning loop
 // ────────────────────────────────────────────────────────────────────────────
 
-void WifiProvisioner::run(const String &apName)
+bool WifiProvisioner::run(const String &apName, unsigned long timeoutMs)
 {
     status("Scanning WiFi...");
     Log.println("WifiProvisioner: scanning for networks...");
@@ -262,8 +304,23 @@ void WifiProvisioner::run(const String &apName)
     unsigned long lastStatusFlip = millis();
     bool          showIp         = false;
 
+    // Signed comparison against the deadline so the loop still terminates
+    // across a millis() rollover.
+    const unsigned long deadline = timeoutMs ? millis() + timeoutMs : 0;
+
     for (;;)
     {
+        if (deadline && (long)(millis() - deadline) >= 0)
+        {
+            Log.println("WifiProvisioner: portal timed out with nothing saved");
+            status("Setup closed");
+            _dns.stop();
+            _server.stop();
+            WiFi.softAPdisconnect(true);
+            WiFi.mode(WIFI_STA);
+            return false;
+        }
+
         _dns.processNextRequest();
 
         // Alternate display between SSID and IP every 3 s

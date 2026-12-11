@@ -49,7 +49,28 @@ public:
     static void    saveCredentials(const String &ssid, const String &password);
 
     /// Erase saved credentials (e.g. triggered by a "Forget WiFi" button).
+    /// Clears the whole namespace, so the counters below are reset too.
     static void    clearCredentials();
+
+    // ── Failure and boot counters ────────────────────────────────────────────
+    // Both live in the credentials namespace, so they survive a config reset
+    // and are wiped by clearCredentials().
+
+    /// Record a connection attempt that failed in a way pointing at the saved
+    /// credentials rather than at a network that is merely down.
+    /// Returns the new consecutive-failure count.
+    static uint32_t recordFailure();
+
+    /// Reset the consecutive-failure count after a successful connection.
+    static void     clearFailures();
+
+    /// Count this boot and return the number of boots not yet followed by a
+    /// settled run.  Rapid power cycles accumulate here; markBootStable()
+    /// clears the count once a boot has run long enough to be deliberate.
+    static uint32_t noteBoot();
+
+    /// Mark the current boot as settled, clearing the power-cycle counter.
+    static void     markBootStable();
 
     // ── Provisioning AP ──────────────────────────────────────────────────────
 
@@ -57,9 +78,15 @@ public:
     /// Must be a plain function pointer (no capture) so it can be stored cheaply.
     void setStatusCallback(void (*cb)(const char *)) { _onStatus = cb; }
 
-    /// Start the captive-portal AP and block until the user saves credentials.
-    /// Calls ESP.restart() on success — does not return.
-    void run(const String &apName = "FlightWall-Setup");
+    /// Start the captive-portal AP and block until the user saves credentials,
+    /// at which point it calls ESP.restart() and does not return.
+    ///
+    /// timeoutMs > 0 bounds the wait: if nothing is saved in that time the AP
+    /// and DNS server are torn down, the radio is returned to station mode and
+    /// the call returns false, letting the caller carry on without a network.
+    /// timeoutMs == 0 waits forever, which is what first-boot setup wants —
+    /// there is nothing useful to carry on to.
+    bool run(const String &apName = "FlightWall-Setup", unsigned long timeoutMs = 0);
 
 private:
     WiFiServer _server{80};

@@ -49,6 +49,101 @@ static bool   g_wasNightSuppressed = false;  // tracks night-mode suppression fo
 static String g_wifiSsid;                   // active SSID  (NVS > compile-time)
 static String g_wifiPass;                   // active password
 
+// ── WiFi recovery tuning ─────────────────────────────────────────────────────
+// Consecutive credential-shaped connect failures before the rescue portal is
+// offered.  More than one, so a single glitch or an AP that is slow to come
+// back after a power cut does not hijack a working display.
+static constexpr uint32_t      kRescueAfterFailures = 3;
+// How long the rescue portal stays up before handing control back.  It must
+// end: a display that stops showing flights because the router blinked would
+// be a worse fault than the one being recovered from.
+static constexpr unsigned long kRescuePortalMs      = 5UL * 60UL * 1000UL;
+// Power cycles with no settled run in between that force setup mode.
+static constexpr uint32_t      kRescueBootCount     = 3;
+// Uptime after which a boot counts as settled rather than a power cycle.
+static constexpr unsigned long kBootSettledMs       = 10UL * 1000UL;
+
+static bool g_bootMarkedSettled = false;
+// Set once the network services below have been started, so the rescue portal
+// knows whether port 80 is already spoken for.
+static bool g_networkServicesStarted = false;
+
+// True when a failed connection looks like the saved credentials are wrong,
+// rather than the network simply being unreachable.  WL_CONNECT_FAILED is the
+// AP rejecting us; WL_NO_SSID_AVAIL is the configured network not being on the
+// air at all.  A network that is merely down leaves the status at
+// WL_DISCONNECTED or WL_IDLE_STATUS, which must NOT trigger the portal.
+static bool credentialShapedFailure()
+{
+    const wl_status_t st = WiFi.status();
+    return st == WL_CONNECT_FAILED || st == WL_NO_SSID_AVAIL;
+}
+
+// Offer the captive portal for a bounded window so wrong credentials can be
+// corrected without a reflash.  Returns only if nothing was saved — a save
+// restarts the device from inside run().
+static void offerRescuePortal()
+{
+    Log.println("WiFi: credentials look wrong — opening rescue portal");
+    g_display.displayMessage("WiFi setup");
+    delay(800);
+
+    // The captive portal needs port 80, which the config UI is already holding
+    // whenever it managed to start before the network went bad.  Hand the port
+    // over for the duration and take it back if the portal closes unsaved.
+    const bool webConfigWasUp = g_networkServicesStarted;
+    if (webConfigWasUp)
+        g_webConfig.end();
+
+    WifiProvisioner prov;
+    prov.setStatusCallback([](const char *m) { g_display.displayMessage(m); });
+    prov.run("FlightWall-Setup", kRescuePortalMs);
+
+    if (webConfigWasUp)
+        g_webConfig.begin(80);
+
+    // Timed out.  Reset the counter rather than re-opening on every retry:
+    // another run of failures has to accumulate before we interrupt again.
+    WifiProvisioner::clearFailures();
+    Log.println("WiFi: rescue portal closed — continuing without network");
+    g_display.invalidate();
+}
+
+// Services that require a live network connection.  Started on the FIRST
+// successful connection, wherever that happens: the boot-time connect in
+// setup(), or a later recovery in ensureWiFi().  Keeping them here rather
+// than inline in setup() is what stops a boot with no WiFi from leaving the
+// web UI and the clock permanently unavailable until the next reboot.
+static void startNetworkServicesOnce()
+{
+    if (g_networkServicesStarted)
+        return;
+    g_networkServicesStarted = true;
+
+    // Synchronise to UTC wall-clock time for night-mode scheduling.
+    // SNTP syncs in the background; night-mode reads time(nullptr) and
+    // applies g_config.utc_offset_minutes, so only UTC is needed here.
+    configTime(0, 0, "pool.ntp.org", "time.nist.gov");
+    Log.println("NTP sync started (pool.ntp.org)");
+
+    g_webConfig.begin(80);  // start HTTP config + log UI
+
+    // Run the web server on a dedicated FreeRTOS task pinned to the
+    // application core (core 1, same as loop()).  Single-core scheduling
+    // means no true parallelism — no data-race risk — but the web task
+    // gets CPU during every blocking socket/HTTP operation in the main loop,
+    // keeping the UI responsive throughout the AeroAPI fetch cycle.
+    xTaskCreatePinnedToCore(
+        [](void *) { for (;;) { g_webConfig.loop(); delay(5); } },
+        "webcfg",
+        8192,       // stack: HTML send + ArduinoJson + log build
+        nullptr,
+        1,          // same priority as loop()
+        nullptr,
+        APP_CPU_NUM // core 1
+    );
+}
+
 void setup()
 {
     Serial.begin(115200);
@@ -79,6 +174,19 @@ void setup()
     // mount above.  Failure is non-fatal: names fall back to IATA / ICAO codes.
     g_airportNames.initialize();
 
+    // Rapid power-cycle escape hatch.  When saved credentials are wrong the web
+    // UI is unreachable, so there is no software route back in; cycling the
+    // power three times without letting the device settle forces setup mode.
+    bool forceProvisioning = false;
+    if (WifiProvisioner::noteBoot() >= kRescueBootCount)
+    {
+        Log.println("WiFi: repeated power cycles — forcing setup mode");
+        WifiProvisioner::clearCredentials();
+        forceProvisioning = true;
+        g_display.displayMessage("WiFi reset");
+        delay(1200);
+    }
+
     // Resolve WiFi credentials: NVS-saved (provisioner) overrides compile-time constants.
     // If neither has an SSID, launch the captive-portal AP so the user can configure.
     g_wifiSsid = String(WiFiConfiguration::WIFI_SSID);
@@ -91,12 +199,16 @@ void setup()
             g_wifiPass = savedPass;
         }
     }
-    if (g_wifiSsid.length() == 0)
+    // forceProvisioning matters on its own: clearCredentials() only wipes NVS,
+    // so a build with a compile-time SSID would otherwise fall straight back to
+    // it and the escape hatch would achieve nothing.
+    if (g_wifiSsid.length() == 0 || forceProvisioning)
     {
         g_display.displayMessage("WiFi Setup");
         delay(800);
         WifiProvisioner provisioner;
         provisioner.setStatusCallback([](const char *m) { g_display.displayMessage(m); });
+        // No timeout: on first boot there is nothing to carry on to.
         provisioner.run("FlightWall-Setup");
         // run() calls ESP.restart() — execution never reaches here
     }
@@ -108,7 +220,7 @@ void setup()
         WiFi.begin(g_wifiSsid.c_str(), g_wifiPass.c_str());
         Log.print("Connecting to WiFi");
         int attempts = 0;
-        while (WiFi.status() != WL_CONNECTED && attempts < 50)
+        while (WiFi.status() != WL_CONNECTED && attempts < 100)
         {
             delay(200);
             Log.print(".");
@@ -118,29 +230,9 @@ void setup()
         if (WiFi.status() == WL_CONNECTED)
         {
             Log.printf("WiFi connected: %s\n", WiFi.localIP().toString().c_str());
+            WifiProvisioner::clearFailures();
 
-            // Synchronise to UTC wall-clock time for night-mode scheduling.
-            // SNTP syncs in the background; night-mode reads time(nullptr) and
-            // applies g_config.utc_offset_minutes, so only UTC is needed here.
-            configTime(0, 0, "pool.ntp.org", "time.nist.gov");
-            Log.println("NTP sync started (pool.ntp.org)");
-
-            g_webConfig.begin(80);  // start HTTP config + log UI
-
-            // Run the web server on a dedicated FreeRTOS task pinned to the
-            // application core (core 1, same as loop()).  Single-core scheduling
-            // means no true parallelism — no data-race risk — but the web task
-            // gets CPU during every blocking socket/HTTP operation in the main loop,
-            // keeping the UI responsive throughout the AeroAPI fetch cycle.
-            xTaskCreatePinnedToCore(
-                [](void *) { for (;;) { g_webConfig.loop(); delay(5); } },
-                "webcfg",
-                8192,       // stack: HTML send + ArduinoJson + log build
-                nullptr,
-                1,          // same priority as loop()
-                nullptr,
-                APP_CPU_NUM // core 1
-            );
+            startNetworkServicesOnce();
 
             g_display.displayMessage(String("WiFi OK ") + WiFi.localIP().toString());
             delay(1000);
@@ -151,7 +243,12 @@ void setup()
         else
         {
             Log.println("WiFi not connected; proceeding without network");
+            Log.println("Web UI and NTP will start automatically once WiFi connects");
             g_display.displayMessage(String("WiFi FAIL"));
+
+            if (credentialShapedFailure() &&
+                WifiProvisioner::recordFailure() >= kRescueAfterFailures)
+                offerRescuePortal();
         }
     }
 
@@ -199,19 +296,47 @@ static bool ensureWiFi()
     if (WiFi.status() == WL_CONNECTED)
     {
         Log.printf("WiFi reconnected: %s\n", WiFi.localIP().toString().c_str());
+        WifiProvisioner::clearFailures();
         g_display.displayMessage("WiFi OK");
         delay(1000);
+
+        // If the boot-time connect failed, this is the first connection the
+        // device has had, so the web UI and NTP still need starting.  Show the
+        // address, since this is the user's only chance to see where it lives.
+        if (!g_networkServicesStarted)
+        {
+            startNetworkServicesOnce();
+            g_display.displayMessage(String("Web: ") + WiFi.localIP().toString());
+            delay(1500);
+        }
+
         g_display.invalidate();
         return true;
     }
 
     Log.println("WiFi reconnect failed");
     g_display.displayMessage("WiFi FAIL");
+
+    // Same classification as at boot.  This is where a device that was
+    // reconfigured onto a different network, or had its password changed,
+    // gets its chance to be put right without a reflash.
+    if (credentialShapedFailure() &&
+        WifiProvisioner::recordFailure() >= kRescueAfterFailures)
+        offerRescuePortal();
+
     return false;
 }
 
 void loop()
 {
+    // Once this boot has run long enough to be deliberate, clear the
+    // power-cycle counter so only genuinely rapid cycles reach the threshold.
+    if (!g_bootMarkedSettled && millis() >= kBootSettledMs)
+    {
+        g_bootMarkedSettled = true;
+        WifiProvisioner::markBootStable();
+    }
+
     // Use the local interval when tar1090 was the active source last cycle,
     // and the (slower) API interval when OpenSky was used as fallback.
     const unsigned long intervalMs = g_stateFetcher.usedFallback()

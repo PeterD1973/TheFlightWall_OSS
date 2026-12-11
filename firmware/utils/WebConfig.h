@@ -26,6 +26,12 @@ class WebConfig
 {
 public:
     void begin(uint16_t port = 80);
+
+    // Release port 80 so the captive portal can bind it during a WiFi rescue;
+    // begin() rebinds afterwards.  loop() stays safe to call in between —
+    // accept() on a stopped server simply returns no client.
+    void end();
+
     void loop();
 
     // Called from main.cpp after each displayFlights() tick so the web preview

@@ -24,6 +24,12 @@ void WebConfig::begin(uint16_t port)
     Log.printf("WebConfig: UI at http://%s/\n", WiFi.localIP().toString().c_str());
 }
 
+void WebConfig::end()
+{
+    _server.end();
+    Log.println("WebConfig: UI stopped (port released)");
+}
+
 void WebConfig::loop()
 {
     WiFiClient client = _server.accept();
