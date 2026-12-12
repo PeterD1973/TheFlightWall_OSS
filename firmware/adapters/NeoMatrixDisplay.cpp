@@ -52,16 +52,26 @@ static constexpr int kRadarInfoX = 66;   // 10 chars of size-1 text to the edge
 // as a radar that way.  Rings are drawn at a third of this, which keeps them
 // legible without hiding a blip sitting on one.  The detail column beside the
 // scope still uses the user's text colour.
+// Leader-line length in pixels.  Fixed rather than scaled by speed: the scope
+// is only 29px in radius, so a speed-proportional leader would vary over about
+// three pixels and read as noise rather than as information.
+static constexpr int kRadarLeaderLen = 4;
+// Rightmost/bottommost pixel a leader may touch: inside the panel border, and
+// well clear of the detail column that starts at kRadarInfoX.
+static constexpr int kRadarScopeMax  = 62;
+
 static constexpr uint8_t kRadarGreenR = 0;
 static constexpr uint8_t kRadarGreenG = 255;
 static constexpr uint8_t kRadarGreenB = 0;
 
+// Identity group at the top, telemetry group at the bottom, with the gap
+// between them doing the separating.
 static constexpr int kRadarIdentY = 3;
 static constexpr int kRadarTypeY  = 12;
-static constexpr int kRadarDistY  = 25;
-static constexpr int kRadarAltY   = 34;
-static constexpr int kRadarSpdY   = 43;
-static constexpr int kRadarFootY  = 54;
+static constexpr int kRadarRouteY = 21;
+static constexpr int kRadarDistY  = 36;
+static constexpr int kRadarAltY   = 45;
+static constexpr int kRadarSpdY   = 54;   // +8px of glyph ends at 62, inside the border
 
 static constexpr int kCharW1 = 6;
 static constexpr int kCharH1 = 8;
@@ -188,6 +198,17 @@ static String formatAltitudeFt(double altitudeFt)
         s += String(ft);
     }
     return s + "ft";
+}
+
+// Short route, "LHR-JFK": IATA where known, ICAO otherwise.  Shared with the
+// detailed card view so the two cannot drift apart.
+static String formatRouteShort(const FlightInfo &f)
+{
+    const String orig = f.origin.code_iata.length()
+                      ? f.origin.code_iata      : f.origin.code_icao;
+    const String dest = f.destination.code_iata.length()
+                      ? f.destination.code_iata : f.destination.code_icao;
+    return orig + "-" + dest;
 }
 
 // Distance in miles: the search radius is configured in kilometres, but every
@@ -469,9 +490,7 @@ void NeoMatrixDisplay::drawFlightText(int16_t x, int16_t y, int maxW,
     drawTextLineFit(x, y + kLine1OffsetY, line1, maxW, color, 1);
 
     // Line 2: Route IATA/ICAO — size-2 when it fits, size-1 otherwise
-    String orig = f.origin.code_iata.length()      ? f.origin.code_iata      : f.origin.code_icao;
-    String dest = f.destination.code_iata.length() ? f.destination.code_iata : f.destination.code_icao;
-    drawTextLineFit(x, y + kLine2OffsetY, orig + "-" + dest, maxW, color, 2);
+    drawTextLineFit(x, y + kLine2OffsetY, formatRouteShort(f), maxW, color, 2);
 
     // Lines 3 / 3b: aircraft type and registration.
     // Each can be individually disabled via config.  When one is disabled the
@@ -690,6 +709,33 @@ void NeoMatrixDisplay::drawRadarScope(uint16_t ringColor)
     }
 }
 
+void NeoMatrixDisplay::drawRadarLeader(int16_t x, int16_t y,
+                                       float headingDeg, uint16_t color)
+{
+    // Heading is rotated into screen space the same way bearings are, so the
+    // leader points where the aircraft is actually going as you face the wall.
+    const float ang = relativeBearing(headingDeg) * (float)M_PI / 180.0f;
+    const float dx  =  sinf(ang);
+    const float dy  = -cosf(ang);
+
+    for (int i = 1; i <= kRadarLeaderLen; ++i)
+    {
+        const int16_t px = (int16_t)lroundf((float)x + dx * (float)i);
+        const int16_t py = (int16_t)lroundf((float)y + dy * (float)i);
+
+        // Bounded by the scope's own square rather than its rim.  Clipping at
+        // the rim instead would leave an aircraft at the edge of range with no
+        // leader at all — and since anything beyond the radius is pinned to the
+        // rim, those are the ones whose direction matters most.  A leader may
+        // therefore overshoot the outer ring by a few pixels, which reads as a
+        // track leaving the scope; it still cannot reach the detail column.
+        if (px < 1 || px > kRadarScopeMax || py < 1 || py > kRadarScopeMax)
+            break;
+
+        _matrix->drawPixel(px, py, color);
+    }
+}
+
 void NeoMatrixDisplay::drawRadarBlips(const std::vector<FlightInfo> &flights,
                                       const FlightInfo *selected,
                                       uint16_t blipColor, uint16_t selectedColor)
@@ -713,24 +759,17 @@ void NeoMatrixDisplay::drawRadarBlips(const std::vector<FlightInfo> &flights,
         const int16_t x   = (int16_t)lroundf((float)kRadarCx + rr * sinf(ang));
         const int16_t y   = (int16_t)lroundf((float)kRadarCy - rr * cosf(ang));
 
-        if (&f == selected)
-        {
-            // Bracket the cycled aircraft so it can be picked out of a crowd.
-            _matrix->drawPixel(x, y, selectedColor);
-            _matrix->drawPixel(x - 2, y, selectedColor);
-            _matrix->drawPixel(x + 2, y, selectedColor);
-            _matrix->drawPixel(x, y - 2, selectedColor);
-            _matrix->drawPixel(x, y + 2, selectedColor);
-        }
-        else
-        {
-            _matrix->drawPixel(x, y, blipColor);
-        }
+        // Colour alone separates the aircraft in the detail column from the
+        // rest: white against green, no bracket needed.
+        const uint16_t c = (&f == selected) ? selectedColor : blipColor;
+        _matrix->drawPixel(x, y, c);
+
+        if (!isnan(f.heading))
+            drawRadarLeader(x, y, (float)f.heading, c);
     }
 }
 
-void NeoMatrixDisplay::drawRadarInfo(const std::vector<FlightInfo> &flights,
-                                     const FlightInfo *selected, uint16_t color)
+void NeoMatrixDisplay::drawRadarInfo(const FlightInfo *selected, uint16_t color)
 {
     char buf[16];
 
@@ -742,6 +781,12 @@ void NeoMatrixDisplay::drawRadarInfo(const std::vector<FlightInfo> &flights,
                           ? selected->aircraft_code
                           : selected->operator_icao;
         drawTextLine(kRadarInfoX, kRadarTypeY, truncate(type, 10), color);
+
+        // Route completes the identity group.  Skipped when neither end is
+        // known, rather than drawing a bare separator.
+        const String route = formatRouteShort(*selected);
+        if (route.length() > 1)
+            drawTextLine(kRadarInfoX, kRadarRouteY, truncate(route, 10), color);
 
         // Miles and a comma-separated altitude, the same as the card views.
         if (!isnan(selected->distance_km))
@@ -757,11 +802,6 @@ void NeoMatrixDisplay::drawRadarInfo(const std::vector<FlightInfo> &flights,
             drawTextLine(kRadarInfoX, kRadarSpdY, String(buf), color);
         }
     }
-
-    // Footer: how many aircraft are on the scope, and what the outer ring is.
-    snprintf(buf, sizeof(buf), "%u/%ldkm",
-             (unsigned)flights.size(), lround(g_config.radius_km));
-    drawTextLine(kRadarInfoX, kRadarFootY, String(buf), color);
 }
 
 void NeoMatrixDisplay::displayRadar(const std::vector<FlightInfo> &flights)
@@ -790,7 +830,7 @@ void NeoMatrixDisplay::displayRadar(const std::vector<FlightInfo> &flights)
         selected = &flights[_currentFlightIndex];
 
     drawRadarBlips(flights, selected, green, white);
-    drawRadarInfo(flights, selected, color);
+    drawRadarInfo(selected, color);
 }
 
 void NeoMatrixDisplay::displaySingleFlightCard(const FlightInfo &f)

@@ -212,10 +212,11 @@ The Web Interface allows a variety of options to be set, shows an approximation 
 The radar view replaces the flight card with a plan-position scope: every aircraft in range is plotted at once, by bearing and distance, in the left half of the panel, with the selected aircraft's details in the right-hand column.
 
 - **Up is whatever Screen Orientation says the panel faces**, not north. This matches the direction arrow in the other views, so a blip's position on the panel is where the aircraft actually is as you look at the wall. Set Screen Orientation to `N` if you would rather read it as a conventional north-up chart.
-- **The outer ring is your search radius**, with rings at one third and two thirds of it. The footer reads `count/range`, e.g. `4/20km` — in kilometres, because that is the unit the radius is configured in.
-- **Distance to the aircraft is shown in miles** and altitude carries a thousands separator (`7mi`, `36,100ft`), matching the card views, which share the same formatters.
-- **The scope is green**, independent of the Text Colour setting, with the rings at a third of that brightness. Other aircraft are green; the tracked one is white.
-- **The cycled aircraft is bracketed** and is the one described in the right-hand column. It still advances on the Display Cycle timer, so the detail pane rotates through everything on the scope.
+- **The outer ring is your search radius**, with rings at one third and two thirds of it.
+- **Each aircraft carries a leader line** showing its direction of travel. Leaders are a fixed length rather than scaled by speed — at a 29px radius a speed-scaled leader would vary over about three pixels and read as noise. A leader may overshoot the outer ring slightly, which is what a track leaving the scope looks like.
+- **The scope is green**, independent of the Text Colour setting, with the rings at a third of that brightness. Other aircraft are green at full brightness; the aircraft described in the detail column is white — colour alone distinguishes it.
+- **The detail column** carries the identity (callsign, type, route as `LHR-JFK`) at the top and the telemetry (distance, altitude, speed) at the bottom. It advances on the Display Cycle timer, so it rotates through everything on the scope.
+- **Distance is shown in miles** and altitude carries a thousands separator (`7mi`, `36,100ft`), matching the card views, which share the same formatters. The search radius itself stays in kilometres, since that is the unit it is configured in.
 - **Aircraft slightly beyond the radius are pinned to the rim** rather than dropped, since the fetchers can return one just outside the search circle.
 
 The web UI's ASCII preview does not render this view — the preview endpoint sends only the current card, so there is no aircraft list to plot. The panel is the only place it appears.

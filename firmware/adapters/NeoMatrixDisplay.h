@@ -82,7 +82,9 @@ private:
     void drawRadarBlips(const std::vector<FlightInfo> &flights,
                         const FlightInfo *selected,
                         uint16_t blipColor, uint16_t selectedColor);
-    void drawRadarInfo(const std::vector<FlightInfo> &flights,
-                       const FlightInfo *selected, uint16_t color);
+    // Short line from a blip showing which way the aircraft is travelling,
+    // clipped to the scope so it cannot run into the detail column.
+    void drawRadarLeader(int16_t x, int16_t y, float headingDeg, uint16_t color);
+    void drawRadarInfo(const FlightInfo *selected, uint16_t color);
     void displayLoadingScreen();
 };
