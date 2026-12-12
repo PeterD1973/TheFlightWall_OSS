@@ -20,6 +20,7 @@ Configuration: UserConfiguration (location/filters/colors), TimingConfiguration 
 #include "adapters/FallbackFlightFetcher.h"
 #include "adapters/LocalLogoStore.h"
 #include "adapters/AirportNameStore.h"
+#include "adapters/IataCodeStore.h"
 #include "core/FlightDataFetcher.h"
 #include "adapters/NeoMatrixDisplay.h"
 #include "utils/TelnetLogger.h"
@@ -32,7 +33,8 @@ static Tar1090Fetcher             g_tar1090;
 static FallbackStateVectorFetcher g_stateFetcher(&g_tar1090, &g_openSky);
 static HexDbFetcher               g_hexDb;
 static AeroAPIFetcher             g_aeroApi;
-static OpenSkyRouteFetcher        g_openSkyRoute(g_openSky);
+static IataCodeStore              g_iataCodes;
+static OpenSkyRouteFetcher        g_openSkyRoute(g_openSky, g_iataCodes);
 // Chain: hexdb → AeroAPI (if key set) → OpenSky flights endpoint (if creds set)
 static FallbackFlightFetcher      g_aeroApiFallback(&g_aeroApi, &g_openSkyRoute);
 static FallbackFlightFetcher      g_flightFetcher(&g_hexDb, &g_aeroApiFallback);
@@ -174,13 +176,26 @@ void setup()
     // mount above.  Failure is non-fatal: names fall back to IATA / ICAO codes.
     g_airportNames.initialize();
 
+    // ICAO→IATA table, same filesystem again.  Only the OpenSky route source
+    // needs it; failure is non-fatal and leaves ICAO codes on display.
+    g_iataCodes.initialize();
+
     // Rapid power-cycle escape hatch.  When saved credentials are wrong the web
     // UI is unreachable, so there is no software route back in; cycling the
     // power three times without letting the device settle forces setup mode.
     bool forceProvisioning = false;
+    // Remembered across clearCredentials() so the portal can offer the previous
+    // network back — the usual reason to be here is a password typo, not a
+    // network the user has never seen before.
+    String rescueSsid, rescuePass;
     if (WifiProvisioner::noteBoot() >= kRescueBootCount)
     {
         Log.println("WiFi: repeated power cycles — forcing setup mode");
+        WifiProvisioner::loadCredentials(rescueSsid, rescuePass);
+        // Also resets the boot counter: it shares the namespace that
+        // clearCredentials() wipes, so the hatch disarms itself here.  That
+        // matters because the forced portal below never returns to loop(),
+        // where the counter is otherwise cleared.
         WifiProvisioner::clearCredentials();
         forceProvisioning = true;
         g_display.displayMessage("WiFi reset");
@@ -208,6 +223,8 @@ void setup()
         delay(800);
         WifiProvisioner provisioner;
         provisioner.setStatusCallback([](const char *m) { g_display.displayMessage(m); });
+        if (rescueSsid.length() > 0)
+            provisioner.setPrefill(rescueSsid, rescuePass);
         // No timeout: on first boot there is nothing to carry on to.
         provisioner.run("FlightWall-Setup");
         // run() calls ESP.restart() — execution never reaches here

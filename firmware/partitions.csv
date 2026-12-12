@@ -1,0 +1,22 @@
+# TheFlightWall partition table — 4 MB flash, dual OTA slots retained.
+#
+# The stock default.csv gives the filesystem 1.4 MB to hold ~800 KB of logos
+# and lookup tables, while the app slots run out at 1.25 MB.  This rebalances:
+# 192 KB moves from the filesystem to each app slot, and the filesystem still
+# has ~200 KB spare.  Both app slots must hold the firmware for OTA to work,
+# so every byte saved in the binary is saved twice.
+#
+#   app0 / app1   0x170000 = 1,507,328 bytes each  (was 0x140000 = 1,310,720)
+#   spiffs        0x100000 = 1,048,576 bytes       (was 0x160000 = 1,441,792)
+#
+# Changing this table moves the filesystem, so the device needs a fresh
+# 'pio run --target uploadfs' after flashing.  nvs stays at 0x9000, so saved
+# config and WiFi credentials survive.
+#
+# Name,   Type, SubType, Offset,   Size,     Flags
+nvs,      data, nvs,     0x9000,   0x5000,
+otadata,  data, ota,     0xe000,   0x2000,
+app0,     app,  ota_0,   0x10000,  0x170000,
+app1,     app,  ota_1,   0x180000, 0x170000,
+spiffs,   data, spiffs,  0x2F0000, 0x100000,
+coredump, data, coredump,0x3F0000, 0x10000,

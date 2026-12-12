@@ -78,6 +78,23 @@ public:
     /// Must be a plain function pointer (no capture) so it can be stored cheaply.
     void setStatusCallback(void (*cb)(const char *)) { _onStatus = cb; }
 
+    /// Offer this network on the setup form instead of reading NVS.
+    /// For callers that have just cleared the saved credentials on purpose but
+    /// still want to offer them back — the rescue path in main.cpp does this,
+    /// since the usual reason to be there is a wrong password rather than a
+    /// different network.  Without it, run() reads NVS.
+    ///
+    /// The SSID pre-fills the form; the password never does.  It is held only
+    /// so that submitting the same SSID with the password field left blank
+    /// re-uses it, which keeps it out of a page served over plain HTTP on an
+    /// open AP.
+    void setPrefill(const String &ssid, const String &password)
+    {
+        _prefillSsid = ssid;
+        _prefillPass = password;
+        _prefillSet  = true;
+    }
+
     /// Start the captive-portal AP and block until the user saves credentials,
     /// at which point it calls ESP.restart() and does not return.
     ///
@@ -93,14 +110,25 @@ private:
     DNSServer  _dns;
     void (*_onStatus)(const char *) = nullptr;
 
+    String _prefillSsid;
+    String _prefillPass;
+    bool   _prefillSet = false;
+
     void status(const char *msg) { if (_onStatus) _onStatus(msg); }
 
+    // ssid pre-fills the network field and hasSavedPassword only selects the
+    // password placeholder — the password itself is never put in the page.
+    // The location fields are filled from g_config when it holds a real position.
     static String buildPage(const String &apName,
-                            const std::vector<String> &nets);
+                            const std::vector<String> &nets,
+                            const String &ssid,
+                            bool hasSavedPassword);
     static String buildSavedPage(const String &ssid);
 
     static void   sendHtml(WiFiClient &c, int code, const String &html);
     static void   sendRedirect(WiFiClient &c, const String &location);
     static String formField(const String &body, const String &key);
+    /// Escape a value for use inside a double-quoted HTML attribute.
+    static String htmlAttr(const String &s);
     static String urlDecode(const String &s);
 };
