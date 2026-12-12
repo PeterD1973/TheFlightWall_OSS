@@ -194,7 +194,7 @@ The Web Interface allows a variety of options to be set, shows an approximation 
  - Screen Orientation: Setting this calibrates the aircraft direction arrow, and sets which compass direction is "up" on the radar
  - Text Colour
  - Nearest Flight Only: Setting this will show only the nearest flight instead of cycling those within range
- - Show Military Aircraft / Show GA / Private Aircraft: Both off by default. They control which non-airline traffic the cards and the radar detail column describe; the radar scope always plots everything. See below.
+ - Show Military Aircraft / Show GA / Private Aircraft: Both off by default. They control which non-airline traffic the cards and the radar detail column describe; the radar scope always plots everything. Aircraft with a known owner are always described, whatever these say. See below.
  - Show Border
  - Flight Number with Logo: If a logo is available, the airline name is replaced by the flight number
  - Show Aircraft Type
@@ -215,9 +215,9 @@ The radar view replaces the flight card with a plan-position scope: every aircra
 - **Up is whatever Screen Orientation says the panel faces**, not north. This matches the direction arrow in the other views, so a blip's position on the panel is where the aircraft actually is as you look at the wall. Set Screen Orientation to `N` if you would rather read it as a conventional north-up chart.
 - **The outer ring is your search radius**, with rings at one third and two thirds of it.
 - **Each aircraft carries a leader line** showing its direction of travel. Leaders are a fixed length rather than scaled by speed — at a 29px radius a speed-scaled leader would vary over about three pixels and read as noise. A leader may overshoot the outer ring slightly, which is what a track leaving the scope looks like.
-- **The scope is green**, independent of the Text Colour setting, with the rings at a third of that brightness. Aircraft are coloured by category — **green** for airline, **red** for military, **amber** for GA — and the aircraft described in the detail column is **white**, whatever its category, so it is always the one to find.
+- **The scope is green**, independent of the Text Colour setting, with the rings at a third of that brightness. Aircraft are coloured by category — **green** for airline, **red** for military, **amber** for GA, **magenta** for private (any aircraft whose owner is known) — and the aircraft described in the detail column is **white**, whatever its category, so it is always the one to find.
 - **The scope plots everything; the detail column follows the filter.** Military and GA aircraft appear on the scope even when the settings above are off, but are only described in the detail column (and on the cards) when you have turned them on.
-- **The detail column** carries the identity (callsign, type, route as `LHR-JFK`) at the top and the telemetry (distance, altitude, speed) at the bottom. It advances on the Display Cycle timer, so it rotates through everything on the scope.
+- **The detail column** carries the identity (callsign, type, route as `LHR-JFK` — or, for a private aircraft, its owner) at the top and the telemetry (distance, altitude, speed) at the bottom. It advances on the Display Cycle timer, so it rotates through everything on the scope.
 - **Distance is shown in miles** and altitude carries a thousands separator (`7mi`, `36,100ft`), matching the card views, which share the same formatters. The search radius itself stays in kilometres, since that is the unit it is configured in.
 - **Aircraft slightly beyond the radius are pinned to the rim** rather than dropped, since the fetchers can return one just outside the search circle.
 
@@ -242,6 +242,29 @@ Which of them the cards and the radar detail column describe is controlled by **
 **The address and callsign tables are the backup, and are deliberately narrow.** The flag cannot be the only signal: tar1090 omits it for an aircraft with no database entry, which looks identical to "in the database and not military", and OpenSky does not provide it at all. ICAO allocates address blocks to States and each State divides its own, so there is no single published list of military ranges, and a wrong range would paint civil aircraft as military. The table in `firmware/core/AircraftClassifier.cpp` therefore holds only the **United States** (`ADF7C8–AFFFFF`) and **United Kingdom** (`43C000–43CFFF`) blocks. The US boundary is checked arithmetically — the 915,399 valid N-numbers fill the civil block up to `ADF7C7` exactly — but the UK block comes from established usage and was not verified against a primary source, and the same is true of most of the callsign prefixes (only `NAG`, the NATO E-3A fleet, is confirmed, in FAA JO 7340.2). On the OpenSky fallback, military aircraft from other States will be classed as GA or airline unless their callsign matches.
 
 Other limits: at most 64 aircraft are carried per fetch cycle (the nearest, since the list is sorted by distance), because each one is a `FlightInfo` on a heap that the TLS stack also needs contiguous blocks from.
+
+### Aircraft owners ###
+
+A private jet is easy to spot and hard to identify: no airline, usually no route. If you generate an owner table, the display shows **who owns** an aircraft in place of the airline.
+
+- **It works offline.** A tool on your computer downloads the owner directory from the [celebplanes.com](https://www.celebplanes.com/developers) API and writes `firmware/data/owners.bin`, which is uploaded to the device with the logos and the other tables. The device never contacts celebplanes.com and never holds an API key, and nothing about which aircraft are overhead is sent to anyone. Matching is by transponder address.
+- **What changes on screen.** The owner takes the airline's place on both card views, and the third identity line in the radar's detail column (where it is shortened to fit — a two-word name becomes first initial and surname, `T. Swift`, and longer names are truncated). The aircraft is drawn **magenta** on the scope.
+- **Always shown.** An aircraft with a known owner is described whatever Show Military Aircraft and Show GA / Private Aircraft say, and without needing a route.
+- **If it is also military** (an official's government aircraft can be both) it stays red on the scope, and its card says `MIL` where a route would be, while still showing the owner.
+
+To generate the table you need a free celebplanes.com account and API key (every account gets $1 of free credits a month, about 1,200, and no card is needed). Then, with the key in your environment:
+
+```bash
+python3 tools/gen_celeb_owners.py --dry-run     # list calls only: reports what a full run would cost
+python3 tools/gen_celeb_owners.py               # the full run
+pio run --target uploadfs                       # push it to the device
+```
+
+The key is read from the `CELEBPLANES_API_KEY` environment variable and never from an argument, so it stays out of your shell history and the process list. The API has no lookup by aircraft, so the tool downloads the whole directory: one call per 100 owners, plus one per owner that has aircraft. For all three default kinds (individuals, corporations and officials) that is at most roughly 430 credits at the time of writing, and `--max-credits` refuses to start a run that would cost more than you allow. Every response is cached under `tools/.celebplanes_cache/`, so a re-run costs nothing, and `--cache-only` rebuilds the table with no key and no network at all. `--kinds` narrows which owners are included.
+
+The tool checks every tail number and transponder address pair for US aircraft against the published algorithm that links them, and rejects any that disagree. The API's free-text biographies are never used, because they can be stale. `python3 tools/gen_celeb_owners.py --self-test` runs the offline tests.
+
+**The data is not committed to this repository.** The API's terms forbid redistributing it, so `owners.bin` and the response cache are gitignored and every user generates their own. The feature simply does nothing if the file is absent. Owner data is © celebplanes.com, who describe attributions as best-effort and honour FAA LADD removal requests; please read their [terms](https://www.celebplanes.com/terms) before using it.
 
 ### ASCII Preview ###
 ![Web_Buzz](images/Web_Buzz.png)![Real_Buzz](images/Buzz.jpg)

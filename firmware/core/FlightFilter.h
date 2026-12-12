@@ -6,6 +6,9 @@ The fetcher admits every aircraft it can see so the radar scope can plot all of
 them.  This decides which of those the cards and the radar detail column are
 allowed to talk about:
 
+  private   always, whatever the two settings below say — an aircraft whose
+            owner is known (OwnerStore) is the point of the owner table.  No
+            route is needed: a private jet rarely has one.
   airline   only once a complete route is known — as it always has been, so a
             card never shows a blank route for an airliner whose lookup failed
   military  when show_military is on
@@ -25,6 +28,9 @@ inline bool hasCompleteRoute(const FlightInfo &f)
 
 inline bool isDisplayable(const FlightInfo &f)
 {
+    if (f.owner.length() > 0)
+        return true;
+
     switch (f.category)
     {
         case FLIGHT_CATEGORY_MILITARY: return g_config.show_military;

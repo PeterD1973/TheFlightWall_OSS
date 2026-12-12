@@ -9,3 +9,6 @@ firmware/config/APIConfiguration.h
 # so the table and the response cache are generated per user and never committed.
 firmware/data/owners.bin
 tools/.celebplanes_cache/
+
+# Python bytecode
+__pycache__/

@@ -10,6 +10,7 @@ Responsibilities:
 #include "config/HardwareConfiguration.h"
 #include "config/RuntimeConfig.h"
 #include "core/FlightFilter.h"
+#include "core/NameFit.h"
 
 // ── Layout constants ─────────────────────────────────────────────────────────
 static constexpr int kOuterBorder = 1;
@@ -70,6 +71,9 @@ static constexpr uint8_t kRadarGreenB = 0;
 // detail column is describing, so it is never also a category colour.
 static constexpr uint8_t kRadarMilR = 255, kRadarMilG = 0,   kRadarMilB = 0;
 static constexpr uint8_t kRadarGaR  = 255, kRadarGaG  = 150, kRadarGaB  = 0;
+// Private aircraft — any aircraft whose owner is known — are magenta, which is
+// well clear of red, amber and green at one pixel.
+static constexpr uint8_t kRadarPrivR = 255, kRadarPrivG = 0, kRadarPrivB = 255;
 
 // Identity group at the top, telemetry group at the bottom, with the gap
 // between them doing the separating.
@@ -222,15 +226,26 @@ static String formatRouteShort(const FlightInfo &f)
     return orig + "-" + dest;
 }
 
-// "MIL" / "GA" for non-airline traffic, empty for airline.
+// "MIL" / "PVT" / "GA" for traffic that has no route to show, empty for airline.
+// Military wins over private: an official's government aircraft can be both,
+// and "MIL" says more about it than who it is registered to.
 static String categoryLabel(const FlightInfo &f)
 {
-    switch (f.category)
-    {
-        case FLIGHT_CATEGORY_MILITARY: return String("MIL");
-        case FLIGHT_CATEGORY_GA:       return String("GA");
-        default:                       return String();
-    }
+    if (f.category == FLIGHT_CATEGORY_MILITARY) return String("MIL");
+    if (f.owner.length())                       return String("PVT");
+    if (f.category == FLIGHT_CATEGORY_GA)       return String("GA");
+    return String();
+}
+
+// An owner's name shortened to fit maxChars where that can be done safely
+// ("Taylor Swift" -> "T. Swift"); otherwise returned unchanged, for the caller to
+// truncate.  See core/NameFit.h for why only two-word names are abbreviated.
+static String fitOwner(const String &owner, int maxChars)
+{
+    char out[40];
+    if (maxChars > 0 && abbreviateName(owner.c_str(), (size_t)maxChars, out, sizeof(out)))
+        return String(out);
+    return owner;
 }
 
 // The route where there is one, otherwise the category — so a card for
@@ -506,7 +521,13 @@ void NeoMatrixDisplay::drawFlightText(int16_t x, int16_t y, int maxW,
 {
     // Line 1: Flight number (when logo is present and config says so), else airline name
     String line1;
-    if (g_config.show_flight_number_with_logo && !f.airline_logo_rgb565.empty())
+    if (f.owner.length())
+    {
+        // Private aircraft: the owner takes the airline's place, ahead of the
+        // flight-number option — the owner is the point of knowing it is private.
+        line1 = fitOwner(f.owner, maxW / kCharW1);
+    }
+    else if (g_config.show_flight_number_with_logo && !f.airline_logo_rgb565.empty())
     {
         // Logo is taking the left column — use that space freed on line 1 for the
         // flight number.  Prefer IATA ident (e.g. "U2 73CA"), fall back to callsign.
@@ -579,7 +600,8 @@ void NeoMatrixDisplay::drawFlightTextReadable(int16_t x, int16_t y, int maxW,
 {
     const int maxChars = maxW / kCharW1;
 
-    const String airline = f.airline_display_name_full.length() ? f.airline_display_name_full
+    const String airline = f.owner.length()                     ? fitOwner(f.owner, maxChars)
+                         : f.airline_display_name_full.length() ? f.airline_display_name_full
                          : f.operator_iata.length()             ? f.operator_iata
                          : f.operator_icao.length()             ? f.operator_icao
                          :                                        f.operator_code;
@@ -807,9 +829,12 @@ void NeoMatrixDisplay::drawRadarBlips(const std::vector<FlightInfo> &flights,
 
         // Category sets the colour; white overrides it for the aircraft the
         // detail column is describing, so that one is always the one to find.
+        // Military keeps red even with a known owner (an official's government
+        // aircraft can be both); otherwise a known owner makes it private.
         uint16_t c;
         if (&f == selected)                              c = palette.selected;
         else if (f.category == FLIGHT_CATEGORY_MILITARY) c = palette.military;
+        else if (f.owner.length())                       c = palette.priv;
         else if (f.category == FLIGHT_CATEGORY_GA)       c = palette.ga;
         else                                             c = palette.airline;
         _matrix->drawPixel(x, y, c);
@@ -834,10 +859,14 @@ void NeoMatrixDisplay::drawRadarInfo(const FlightInfo *selected, uint16_t color)
 
         // Route completes the identity group.  Skipped when neither end is
         // known, rather than drawing a bare separator.
-        // Route for airline traffic, the category for military and GA.
-        const String route = routeOrCategory(*selected);
-        if (route.length() > 0)
-            drawTextLine(kRadarInfoX, kRadarRouteY, truncate(route, 10), color);
+        // This column has no airline row, so a private aircraft's owner takes the
+        // third identity line — in place of the route, which a private jet rarely
+        // has.  Otherwise: the route for airline traffic, the category for the rest.
+        const String third = selected->owner.length()
+                           ? fitOwner(selected->owner, 10)
+                           : routeOrCategory(*selected);
+        if (third.length() > 0)
+            drawTextLine(kRadarInfoX, kRadarRouteY, truncate(third, 10), color);
 
         // Miles and a comma-separated altitude, the same as the card views.
         if (!isnan(selected->distance_km))
@@ -868,6 +897,7 @@ void NeoMatrixDisplay::displayRadar(const std::vector<FlightInfo> &flights,
     palette.airline  = green;
     palette.military = panelColor(kRadarMilR, kRadarMilG, kRadarMilB);
     palette.ga       = panelColor(kRadarGaR,  kRadarGaG,  kRadarGaB);
+    palette.priv     = panelColor(kRadarPrivR, kRadarPrivG, kRadarPrivB);
     palette.selected = white;
     // Rings sit behind the blips, so they are drawn at a third intensity:
     // bright enough to read the ranges off, dim enough not to hide an

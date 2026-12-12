@@ -13,6 +13,12 @@ struct FlightInfo
     String         icao24;
     FlightCategory category = FLIGHT_CATEGORY_AIRLINE;
 
+    // Who owns the aircraft, when its address is in the owner table (OwnerStore);
+    // empty otherwise.  Set fresh every cycle and never cached.  A non-empty
+    // owner is what makes an aircraft "private" for display purposes: it is always
+    // described, shown in place of the airline, and drawn in its own radar colour.
+    String         owner;
+
     // Flight identifiers
     String ident;
     String ident_icao;

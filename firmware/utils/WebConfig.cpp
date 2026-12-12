@@ -7,6 +7,7 @@ WebServer library to avoid framework include-path issues.
 #include "utils/TelnetLogger.h"
 #include "utils/WifiProvisioner.h"
 #include "config/RuntimeConfig.h"
+#include "core/NameFit.h"
 #include <ArduinoJson.h>
 #include <WiFi.h>
 #include <vector>
@@ -414,7 +415,13 @@ void WebConfig::handleGetDisplay(WiFiClient &c)
         doc["ident_iata"] = f.ident_iata.length() ? f.ident_iata : ident;
 
         // Airline name: prefer full display name, then IATA/ICAO operator codes
-        doc["airline_name"] = f.airline_display_name_full.length() ? f.airline_display_name_full
+        // Private aircraft show their owner in the airline slot, as the panel does,
+        // shortened the same way where it will not fit the 15-character text column.
+        char ownerFit[40] = "";
+        const bool ownerAbbrev = f.owner.length() > 0 &&
+                                 abbreviateName(f.owner.c_str(), 15, ownerFit, sizeof(ownerFit));
+        doc["airline_name"] = f.owner.length()                     ? (ownerAbbrev ? String(ownerFit) : f.owner)
+                            : f.airline_display_name_full.length() ? f.airline_display_name_full
                             : f.operator_iata.length()             ? f.operator_iata
                             : f.operator_icao.length()             ? f.operator_icao
                             : f.operator_code;
@@ -443,6 +450,7 @@ void WebConfig::handleGetDisplay(WiFiClient &c)
         // "MIL" / "GA" for traffic with no route, so the preview shows what the
         // panel shows in that slot.  Empty for airline traffic.
         doc["category"] = (f.category == FLIGHT_CATEGORY_MILITARY) ? "MIL"
+                        : f.owner.length()                         ? "PVT"
                         : (f.category == FLIGHT_CATEGORY_GA)       ? "GA" : "";
 
         // Telemetry — FlightInfo stores display-ready units (ft, kt, deg, fpm).
@@ -654,6 +662,7 @@ const char kHtmlPage[] =
 "<button class=\"btn\" onclick=\"reboot()\">Restart ESP32</button>"
 "<span id=\"st\"></span>"
 "</div>"
+"<p><small>Aircraft owner data &copy; <a href=\"https://www.celebplanes.com\" target=\"_blank\" rel=\"noopener\">celebplanes.com</a></small></p>"
 "</div>"
 "<div class=\"pane log\">"
 "<h2>Display Preview</h2>"

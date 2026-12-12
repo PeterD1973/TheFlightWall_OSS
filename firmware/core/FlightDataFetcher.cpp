@@ -64,9 +64,16 @@ static FlightInfo makeBasicFlight(const StateVector &s, FlightCategory category)
 FlightDataFetcher::FlightDataFetcher(BaseStateVectorFetcher *stateFetcher,
                                      BaseFlightFetcher      *flightFetcher,
                                      BaseLogoStore          *logoStore,
-                                     AirportNameStore       *airportNames)
+                                     AirportNameStore       *airportNames,
+                                     OwnerStore             *owners)
     : _stateFetcher(stateFetcher), _flightFetcher(flightFetcher),
-      _logoStore(logoStore), _airportNames(airportNames) {}
+      _logoStore(logoStore), _airportNames(airportNames), _owners(owners) {}
+
+void FlightDataFetcher::applyOwner(FlightInfo &f)
+{
+    if (_owners && f.icao24.length())
+        _owners->getOwner(f.icao24, f.owner);
+}
 
 size_t FlightDataFetcher::fetchFlights(std::vector<StateVector> &outStates,
                                        std::vector<FlightInfo> &outFlights)
@@ -132,7 +139,9 @@ size_t FlightDataFetcher::fetchFlights(std::vector<StateVector> &outStates,
         // Military and GA: admitted straight from the state vector.
         if (category != FLIGHT_CATEGORY_AIRLINE)
         {
-            outFlights.push_back(makeBasicFlight(s, category));
+            FlightInfo basic = makeBasicFlight(s, category);
+            applyOwner(basic);
+            outFlights.push_back(basic);
 
             if (g_config.display_nearest_only && !lookupsExhausted &&
                 isDisplayable(outFlights.back()))
@@ -140,7 +149,8 @@ size_t FlightDataFetcher::fetchFlights(std::vector<StateVector> &outStates,
                 lookupsExhausted = true;
                 Log.printf("FlightDataFetcher: nearest displayable flight (%s) is %s — "
                            "no further lookups\n", outFlights.back().ident.c_str(),
-                           category == FLIGHT_CATEGORY_MILITARY ? "military" : "GA");
+                           basic.owner.length()                   ? "private"
+                           : category == FLIGHT_CATEGORY_MILITARY ? "military" : "GA");
             }
             continue;
         }
@@ -244,6 +254,7 @@ size_t FlightDataFetcher::fetchFlights(std::vector<StateVector> &outStates,
         // Never read back from the cache: set fresh every cycle.
         info.icao24   = s.icao24;
         info.category = category;
+        applyOwner(info);       // after the cache read, so an owner is never cached
 
         // Apply local ADS-B enrichment as fallback — only fills gaps left by
         // AeroAPI (or when AeroAPI is not configured / unreachable).
@@ -276,17 +287,18 @@ size_t FlightDataFetcher::fetchFlights(std::vector<StateVector> &outStates,
     // Nothing is discarded here any more — the radar scope plots all of it.
     // What the cards and the radar detail column may describe is the display's
     // business, via isDisplayable().
-    size_t airline = 0, military = 0, ga = 0, displayable = 0;
+    size_t airline = 0, military = 0, ga = 0, owned = 0, displayable = 0;
     for (const FlightInfo &f : outFlights)
     {
         if      (f.category == FLIGHT_CATEGORY_MILITARY) ++military;
         else if (f.category == FLIGHT_CATEGORY_GA)       ++ga;
         else                                             ++airline;
+        if (f.owner.length()) ++owned;     // overlaps the categories: any can be private
         if (isDisplayable(f)) ++displayable;
     }
-    Log.printf("FlightDataFetcher: %u aircraft (%u airline, %u military, %u GA), "
-               "%u displayable\n", (unsigned)outFlights.size(),
-               (unsigned)airline, (unsigned)military, (unsigned)ga,
+    Log.printf("FlightDataFetcher: %u aircraft (%u airline, %u military, %u GA; "
+               "%u with a known owner), %u displayable\n", (unsigned)outFlights.size(),
+               (unsigned)airline, (unsigned)military, (unsigned)ga, (unsigned)owned,
                (unsigned)displayable);
 
     return displayable;

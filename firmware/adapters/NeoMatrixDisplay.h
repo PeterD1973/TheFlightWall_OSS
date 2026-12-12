@@ -96,7 +96,7 @@ private:
     // one highlighted on the scope and detailed in the right-hand column.
     // Blip colours: one per traffic category, plus white for the aircraft the
     // detail column is describing.
-    struct RadarPalette { uint16_t airline, military, ga, selected; };
+    struct RadarPalette { uint16_t airline, military, ga, priv, selected; };
     void displayRadar(const std::vector<FlightInfo> &flights, const FlightInfo *selected);
     void drawRadarScope(uint16_t ringColor);
     void drawRadarBlips(const std::vector<FlightInfo> &flights,
