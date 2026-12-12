@@ -167,12 +167,49 @@ String WifiProvisioner::formField(const String &body, const String &key)
 // HTML page builders
 // ────────────────────────────────────────────────────────────────────────────
 
+String WifiProvisioner::htmlAttr(const String &s)
+{
+    String out;
+    out.reserve(s.length() + 8);
+    for (int i = 0; i < (int)s.length(); ++i)
+    {
+        const char c = s[i];
+        switch (c)
+        {
+            case '&': out += "&amp;";  break;
+            case '"': out += "&quot;"; break;
+            case '<': out += "&lt;";   break;
+            case '>': out += "&gt;";   break;
+            default:  out += c;        break;
+        }
+    }
+    return out;
+}
+
 String WifiProvisioner::buildPage(const String &apName,
-                                  const std::vector<String> &nets)
+                                  const std::vector<String> &nets,
+                                  const String &ssid,
+                                  bool hasSavedPassword)
 {
     String opts;
     for (const auto &n : nets)
-        opts += "<option value=\"" + n + "\">";
+        opts += "<option value=\"" + htmlAttr(n) + "\">";
+
+    // Location is only offered back when g_config holds a real position — on a
+    // genuine first boot the compile-time default is 0,0, and pre-filling that
+    // would let the user submit a meaningless location without noticing.
+    const bool haveLocation = !(g_config.center_lat  == 0.0 &&
+                                g_config.center_lon == 0.0);
+    char latBuf[24] = "", lonBuf[24] = "", radBuf[24], utcBuf[24];
+    if (haveLocation)
+    {
+        snprintf(latBuf, sizeof(latBuf), "%.6g", g_config.center_lat);
+        snprintf(lonBuf, sizeof(lonBuf), "%.6g", g_config.center_lon);
+    }
+    // Rounded to match the field's own step="1" — a fractional value would
+    // be pre-filled and then rejected by the browser on submit.
+    snprintf(radBuf, sizeof(radBuf), "%ld", lround(g_config.radius_km));
+    snprintf(utcBuf, sizeof(utcBuf), "%g", g_config.utc_offset_minutes / 60.0);
 
     return String(
         "<!DOCTYPE html><html><head>"
@@ -209,22 +246,29 @@ String WifiProvisioner::buildPage(const String &apName,
         "<h2>WiFi</h2>"
         "<div class=\"f\"><label>Network (SSID)</label>"
         "<input name=\"ssid\" list=\"nl\" required autocomplete=\"off\""
-               " placeholder=\"Select or type your network name\">"
+               " placeholder=\"Select or type your network name\""
+               " value=\"" + htmlAttr(ssid) + "\">"
         "<datalist id=\"nl\">" + opts + "</datalist></div>"
         "<div class=\"f\"><label>Password</label>"
         "<input name=\"pass\" type=\"password\" autocomplete=\"new-password\""
-               " placeholder=\"Leave blank for open networks\"></div>"
+               " placeholder=\"" + String(hasSavedPassword
+                   ? "Leave blank to keep the saved password"
+                   : "Leave blank for open networks") + "\"></div>"
         "<h2>Location</h2>"
         "<div class=\"r2\">"
         "<div class=\"f\"><label>Latitude</label>"
-        "<input name=\"lat\" type=\"number\" step=\"any\" required placeholder=\"e.g. 51.5\"></div>"
+        "<input name=\"lat\" type=\"number\" step=\"any\" required placeholder=\"e.g. 51.5\""
+               " value=\"" + String(latBuf) + "\"></div>"
         "<div class=\"f\"><label>Longitude</label>"
-        "<input name=\"lon\" type=\"number\" step=\"any\" required placeholder=\"e.g. -0.12\"></div>"
+        "<input name=\"lon\" type=\"number\" step=\"any\" required placeholder=\"e.g. -0.12\""
+               " value=\"" + String(lonBuf) + "\"></div>"
         "</div>"
         "<div class=\"f\"><label>Search radius (km)</label>"
-        "<input name=\"radius\" type=\"number\" step=\"1\" min=\"1\" value=\"20\"></div>"
+        "<input name=\"radius\" type=\"number\" step=\"1\" min=\"1\""
+               " value=\"" + String(radBuf) + "\"></div>"
         "<div class=\"f\"><label>UTC offset (hours, e.g. -5 or 5.5)</label>"
-        "<input name=\"utc\" type=\"number\" step=\"0.25\" min=\"-12\" max=\"14\" value=\"0\"></div>"
+        "<input name=\"utc\" type=\"number\" step=\"0.25\" min=\"-12\" max=\"14\""
+               " value=\"" + String(utcBuf) + "\"></div>"
         "<button type=\"submit\">Save &amp; Connect &#8594;</button>"
         "</form>"
         "<p class=\"hint\">AP: " + apName + " &bull; 192.168.4.1</p>"
@@ -298,7 +342,14 @@ bool WifiProvisioner::run(const String &apName, unsigned long timeoutMs)
 
     _server.begin();
 
-    String page = buildPage(apName, nets);
+    // Offer the existing network back so it can be edited or simply re-used.
+    // setPrefill() wins when the caller has deliberately cleared NVS first.
+    String fillSsid = _prefillSsid;
+    String fillPass = _prefillPass;
+    if (!_prefillSet)
+        loadCredentials(fillSsid, fillPass);
+
+    String page = buildPage(apName, nets, fillSsid, fillPass.length() > 0);
 
     // ── Service loop ──────────────────────────────────────────────────────────
     unsigned long lastStatusFlip = millis();
@@ -394,6 +445,15 @@ bool WifiProvisioner::run(const String &apName, unsigned long timeoutMs)
             String lonStr   = formField(body, "lon");
             String radStr   = formField(body, "radius");
             String utcStr   = formField(body, "utc");
+
+            // A blank password means "keep the saved one", but only for the
+            // network that password belongs to — picking a different SSID and
+            // leaving it blank means an open network, not a recycled key.
+            if (pass.length() == 0 && fillPass.length() > 0 && ssid == fillSsid)
+            {
+                pass = fillPass;
+                Log.println("WifiProvisioner: re-using the saved password");
+            }
 
             if (ssid.length() == 0)
             {

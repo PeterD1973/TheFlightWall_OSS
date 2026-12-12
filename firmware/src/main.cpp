@@ -184,9 +184,18 @@ void setup()
     // UI is unreachable, so there is no software route back in; cycling the
     // power three times without letting the device settle forces setup mode.
     bool forceProvisioning = false;
+    // Remembered across clearCredentials() so the portal can offer the previous
+    // network back — the usual reason to be here is a password typo, not a
+    // network the user has never seen before.
+    String rescueSsid, rescuePass;
     if (WifiProvisioner::noteBoot() >= kRescueBootCount)
     {
         Log.println("WiFi: repeated power cycles — forcing setup mode");
+        WifiProvisioner::loadCredentials(rescueSsid, rescuePass);
+        // Also resets the boot counter: it shares the namespace that
+        // clearCredentials() wipes, so the hatch disarms itself here.  That
+        // matters because the forced portal below never returns to loop(),
+        // where the counter is otherwise cleared.
         WifiProvisioner::clearCredentials();
         forceProvisioning = true;
         g_display.displayMessage("WiFi reset");
@@ -214,6 +223,8 @@ void setup()
         delay(800);
         WifiProvisioner provisioner;
         provisioner.setStatusCallback([](const char *m) { g_display.displayMessage(m); });
+        if (rescueSsid.length() > 0)
+            provisioner.setPrefill(rescueSsid, rescuePass);
         // No timeout: on first boot there is nothing to carry on to.
         provisioner.run("FlightWall-Setup");
         // run() calls ESP.restart() — execution never reaches here
