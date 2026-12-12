@@ -281,6 +281,7 @@ void WebConfig::handlePostConfig(WiFiClient &c, const Req &r)
     {
         const int v = doc["display_view"] | (int)g_config.display_view;
         g_config.display_view = (v == DISPLAY_VIEW_READABLE) ? DISPLAY_VIEW_READABLE
+                              : (v == DISPLAY_VIEW_RADAR)    ? DISPLAY_VIEW_RADAR
                                                              : DISPLAY_VIEW_DETAILED;
     }
     g_config.display_brightness = (uint8_t)(doc["display_brightness"] | (int)g_config.display_brightness);
@@ -572,6 +573,8 @@ const char kHtmlPage[] =
 "Detailed &mdash; airport codes, ICAO type, registration</label>"
 "<label class=\"ck\"><input type=\"radio\" name=\"display_view\" value=\"1\" id=\"display_view_1\">"
 "Readable &mdash; airline, aircraft and airport names</label>"
+"<label class=\"ck\"><input type=\"radio\" name=\"display_view\" value=\"2\" id=\"display_view_2\">"
+"Radar &mdash; every aircraft in range, plotted on a scope</label>"
 "</div>"
 "<div class=\"r2\">"
 "<div class=\"f\"><label>Brightness (0-255)</label><input type=\"number\" min=\"0\" max=\"255\" id=\"display_brightness\"></div>"
@@ -821,6 +824,10 @@ const char kHtmlPage[] =
 "  var kI=2,tX=35,tY=3,tW=91,rE=126;"
 "  var vSel=document.querySelector('input[name=display_view]:checked');"
 "  var rdbl=vSel&&vSel.value==='1';"
+// The preview mirrors the card layouts pixel for pixel, but /api/display sends
+// only the current card — it has no list to plot — so the radar says so rather
+// than showing a card the panel is not displaying.
+"  if(vSel&&vSel.value==='2'){el.innerHTML='<span style=\"color:#8b949e\">Radar view \\u2014 shown on the panel; no preview here.</span>';return;}"
 "  var cr=parseInt(document.getElementById('text_color_r').value)||255;"
 "  var cg=parseInt(document.getElementById('text_color_g').value)||255;"
 "  var cb=parseInt(document.getElementById('text_color_b').value)||255;"

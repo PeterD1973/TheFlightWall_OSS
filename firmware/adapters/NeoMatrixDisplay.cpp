@@ -38,6 +38,23 @@ static constexpr int kReadOriginOffsetY = 33;  // Origin airport name (full widt
 static constexpr int kReadDestOffsetY   = 42;  // Dest airport name   (full width)
 static constexpr int kReadTelemOffsetY  = 51;  // Telemetry       (full width)
 
+// ── Radar view (DISPLAY_VIEW_RADAR) ──────────────────────────────────────────
+// A plan-position scope in the left square, selected-aircraft detail in the
+// right column.  Up is whatever screen_facing points at, the same convention
+// the direction arrow uses, so a blip's position on the panel corresponds to
+// where the aircraft actually is as you look at the wall.
+static constexpr int kRadarCx    = 31;
+static constexpr int kRadarCy    = 31;
+static constexpr int kRadarR     = 29;
+static constexpr int kRadarInfoX = 66;   // 10 chars of size-1 text to the edge
+
+static constexpr int kRadarIdentY = 3;
+static constexpr int kRadarTypeY  = 12;
+static constexpr int kRadarDistY  = 25;
+static constexpr int kRadarAltY   = 34;
+static constexpr int kRadarSpdY   = 43;
+static constexpr int kRadarFootY  = 54;
+
 static constexpr int kCharW1 = 6;
 static constexpr int kCharH1 = 8;
 static constexpr int kCharW2 = 12;
@@ -65,7 +82,8 @@ static const uint8_t kDirectionArrows[8][7] = {
 
 // Convert an absolute compass bearing (0–359°) to an 8-sector arrow index
 // (0=N … 7=NW) relative to the screen's facing direction from UserConfiguration.
-static uint8_t bearingToSector(float bearingDeg)
+// Compass bearing that the top of the screen points at.
+static float screenFacingDeg()
 {
     static const struct { const char *name; float deg; } kFacings[] = {
         {"N",0},{"NNE",22.5f},{"NE",45},{"ENE",67.5f},
@@ -73,14 +91,22 @@ static uint8_t bearingToSector(float bearingDeg)
         {"S",180},{"SSW",202.5f},{"SW",225},{"WSW",247.5f},
         {"W",270},{"WNW",292.5f},{"NW",315},{"NNW",337.5f},
     };
-    float facingDeg = 0.0f;
     for (const auto &f : kFacings)
         if (strcmp(g_config.screen_facing, f.name) == 0)
-            { facingDeg = f.deg; break; }
+            return f.deg;
+    return 0.0f;
+}
 
-    // Relative bearing: 0° = towards what the top of the screen faces
-    float rel = fmodf(bearingDeg - facingDeg + 360.0f, 360.0f);
-    return (uint8_t)((int)((rel + 22.5f) / 45.0f) % 8);
+// Bearing relative to the top of the screen: 0° = straight up the panel.
+// Shared by the direction arrow and the radar scope so the two always agree.
+static float relativeBearing(float bearingDeg)
+{
+    return fmodf(bearingDeg - screenFacingDeg() + 360.0f, 360.0f);
+}
+
+static uint8_t bearingToSector(float bearingDeg)
+{
+    return (uint8_t)((int)((relativeBearing(bearingDeg) + 22.5f) / 45.0f) % 8);
 }
 
 // ── Airplane fallback icon ────────────────────────────────────────────────────
@@ -129,6 +155,11 @@ static uint8_t effectiveBrightness()
 static bool readableView()
 {
     return g_config.display_view == DISPLAY_VIEW_READABLE;
+}
+
+static bool radarView()
+{
+    return g_config.display_view == DISPLAY_VIEW_RADAR;
 }
 
 // Pick the aircraft type label that reads best in maxChars.  The full name
@@ -620,6 +651,129 @@ void NeoMatrixDisplay::updateTelemetryLines(const FlightInfo &f)
     drawTelemetryLines(textY, f);
 }
 
+// ── Radar view ───────────────────────────────────────────────────────────────
+
+void NeoMatrixDisplay::drawRadarScope(uint16_t ringColor)
+{
+    _matrix->drawCircle(kRadarCx, kRadarCy, kRadarR,           ringColor);
+    _matrix->drawCircle(kRadarCx, kRadarCy, (kRadarR * 2) / 3, ringColor);
+    _matrix->drawCircle(kRadarCx, kRadarCy,  kRadarR      / 3, ringColor);
+
+    // Cross-hairs, broken either side of the middle so the origin pixel stays
+    // distinguishable from the lines crossing it.
+    for (int d = 4; d <= kRadarR; ++d)
+    {
+        _matrix->drawPixel(kRadarCx + d, kRadarCy, ringColor);
+        _matrix->drawPixel(kRadarCx - d, kRadarCy, ringColor);
+        _matrix->drawPixel(kRadarCx, kRadarCy + d, ringColor);
+        _matrix->drawPixel(kRadarCx, kRadarCy - d, ringColor);
+    }
+}
+
+void NeoMatrixDisplay::drawRadarBlips(const std::vector<FlightInfo> &flights,
+                                      const FlightInfo *selected,
+                                      uint16_t blipColor, uint16_t selectedColor)
+{
+    const float range = (g_config.radius_km > 0.0) ? (float)g_config.radius_km : 1.0f;
+
+    for (const FlightInfo &f : flights)
+    {
+        if (isnan(f.distance_km) || isnan(f.bearing_deg))
+            continue;
+
+        // Anything beyond the configured radius is pinned to the rim rather
+        // than dropped.  A fetcher can return an aircraft a little outside the
+        // search circle, and quietly losing it off the scope would read as a
+        // bug rather than as the edge of range.
+        float rel = (float)f.distance_km / range;
+        if (rel > 1.0f) rel = 1.0f;
+
+        const float   ang = relativeBearing((float)f.bearing_deg) * (float)M_PI / 180.0f;
+        const float   rr  = rel * (float)kRadarR;
+        const int16_t x   = (int16_t)lroundf((float)kRadarCx + rr * sinf(ang));
+        const int16_t y   = (int16_t)lroundf((float)kRadarCy - rr * cosf(ang));
+
+        if (&f == selected)
+        {
+            // Bracket the cycled aircraft so it can be picked out of a crowd.
+            _matrix->drawPixel(x, y, selectedColor);
+            _matrix->drawPixel(x - 2, y, selectedColor);
+            _matrix->drawPixel(x + 2, y, selectedColor);
+            _matrix->drawPixel(x, y - 2, selectedColor);
+            _matrix->drawPixel(x, y + 2, selectedColor);
+        }
+        else
+        {
+            _matrix->drawPixel(x, y, blipColor);
+        }
+    }
+}
+
+void NeoMatrixDisplay::drawRadarInfo(const std::vector<FlightInfo> &flights,
+                                     const FlightInfo *selected, uint16_t color)
+{
+    char buf[16];
+
+    if (selected != nullptr)
+    {
+        drawTextLine(kRadarInfoX, kRadarIdentY, truncate(selected->ident, 10), color);
+
+        const String type = selected->aircraft_code.length()
+                          ? selected->aircraft_code
+                          : selected->operator_icao;
+        drawTextLine(kRadarInfoX, kRadarTypeY, truncate(type, 10), color);
+
+        if (!isnan(selected->distance_km))
+        {
+            snprintf(buf, sizeof(buf), "%.1fkm", selected->distance_km);
+            drawTextLine(kRadarInfoX, kRadarDistY, String(buf), color);
+        }
+        if (!isnan(selected->baro_altitude))
+        {
+            snprintf(buf, sizeof(buf), "%ldft", lround(selected->baro_altitude));
+            drawTextLine(kRadarInfoX, kRadarAltY, String(buf), color);
+        }
+        if (!isnan(selected->velocity))
+        {
+            snprintf(buf, sizeof(buf), "%ldkt", lround(selected->velocity));
+            drawTextLine(kRadarInfoX, kRadarSpdY, String(buf), color);
+        }
+    }
+
+    // Footer: how many aircraft are on the scope, and what the outer ring is.
+    snprintf(buf, sizeof(buf), "%u/%ldkm",
+             (unsigned)flights.size(), lround(g_config.radius_km));
+    drawTextLine(kRadarInfoX, kRadarFootY, String(buf), color);
+}
+
+void NeoMatrixDisplay::displayRadar(const std::vector<FlightInfo> &flights)
+{
+    const uint16_t color = panelColor(g_config.text_color_r,
+                                      g_config.text_color_g,
+                                      g_config.text_color_b);
+    const uint16_t white = panelColor(255, 255, 255);
+    // Rings sit behind the blips, so they are drawn at a third intensity:
+    // bright enough to read the ranges off, dim enough not to hide an
+    // aircraft sitting on one.
+    const uint16_t ring  = panelColor(g_config.text_color_r / 3,
+                                      g_config.text_color_g / 3,
+                                      g_config.text_color_b / 3);
+
+    _matrix->fillScreen(0);
+    if (g_config.display_border)
+        drawOuterBorder(white);
+
+    drawRadarScope(ring);
+    _matrix->drawPixel(kRadarCx, kRadarCy, white);   // you are here
+
+    const FlightInfo *selected = nullptr;
+    if (!flights.empty() && _currentFlightIndex < flights.size())
+        selected = &flights[_currentFlightIndex];
+
+    drawRadarBlips(flights, selected, color, white);
+    drawRadarInfo(flights, selected, color);
+}
+
 void NeoMatrixDisplay::displaySingleFlightCard(const FlightInfo &f)
 {
     const uint16_t color = panelColor(g_config.text_color_r,
@@ -729,6 +883,21 @@ void NeoMatrixDisplay::displayFlights(const std::vector<FlightInfo> &flights)
             _needsTelemetryUpdate = false;
         }
 
+        // The radar shows every aircraft at once, so new data moves blips all
+        // over the scope — there is no two-line telemetry repaint to make, and
+        // both triggers mean the same thing: draw it again.
+        if (radarView())
+        {
+            if (_needsFullRedraw || _needsTelemetryUpdate)
+            {
+                _needsFullRedraw      = false;
+                _needsTelemetryUpdate = false;
+                _renderedCallsign     = f.ident;
+                displayRadar(flights);
+            }
+            return;
+        }
+
         if (_needsFullRedraw)
         {
             _needsFullRedraw    = false;
@@ -752,7 +921,12 @@ void NeoMatrixDisplay::displayFlights(const std::vector<FlightInfo> &flights)
             _needsFullRedraw    = false;
             _needsTelemetryUpdate = false;
             _renderedCallsign   = "";
-            displayLoadingScreen();
+            // An empty scope still says something — the rings and the range
+            // are the answer to "is anything up there?".
+            if (radarView())
+                displayRadar(flights);
+            else
+                displayLoadingScreen();
         }
     }
 }

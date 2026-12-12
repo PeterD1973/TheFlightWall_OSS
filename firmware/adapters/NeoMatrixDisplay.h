@@ -74,5 +74,15 @@ private:
     String buildTelemetryLine2(const FlightInfo &f);
     String truncate(const String &text, int maxChars);
     void displaySingleFlightCard(const FlightInfo &f);
+    // Radar view: the whole flight list at once, so unlike the card views this
+    // takes the vector rather than one FlightInfo.  The cycled flight is the
+    // one highlighted on the scope and detailed in the right-hand column.
+    void displayRadar(const std::vector<FlightInfo> &flights);
+    void drawRadarScope(uint16_t ringColor);
+    void drawRadarBlips(const std::vector<FlightInfo> &flights,
+                        const FlightInfo *selected,
+                        uint16_t blipColor, uint16_t selectedColor);
+    void drawRadarInfo(const std::vector<FlightInfo> &flights,
+                       const FlightInfo *selected, uint16_t color);
     void displayLoadingScreen();
 };

@@ -17,6 +17,7 @@ This fork contains the following enhancements:
 5) More nuanced combination of ADSB and HexDB data to still display flights when full route
    information cannot be found.
 6) A more readable alternative view showing full airport names.
+7) A radar view plotting every aircraft in range on a plan-position scope.
 
 The original project has an official product available:
 
@@ -189,7 +190,8 @@ The Web Interface allows a variety of options to be set, shows an approximation 
  - Search Radius
  - Minimum altitude: ignores a/c below this value in feet; set to zero if no filter required
  - Brightness
- - Screen Orientation: Setting this calibrates the aircraft direction arrow
+ - Card layout: Detailed (airport codes, ICAO type, registration), Readable (airline, aircraft and airport names), or Radar (see below)
+ - Screen Orientation: Setting this calibrates the aircraft direction arrow, and sets which compass direction is "up" on the radar
  - Text Colour
  - Nearest Flight Only: Setting this will show only the nearest flight instead of cycling those within range
  - Show Border
@@ -204,6 +206,17 @@ The Web Interface allows a variety of options to be set, shows an approximation 
  - Display Cycle: How long to show a flight on screen (when showing all in range)
  - Cache timeouts
  - API keys
+
+### Radar view ###
+
+The radar view replaces the flight card with a plan-position scope: every aircraft in range is plotted at once, by bearing and distance, in the left half of the panel, with the selected aircraft's details in the right-hand column.
+
+- **Up is whatever Screen Orientation says the panel faces**, not north. This matches the direction arrow in the other views, so a blip's position on the panel is where the aircraft actually is as you look at the wall. Set Screen Orientation to `N` if you would rather read it as a conventional north-up chart.
+- **The outer ring is your search radius**, with rings at one third and two thirds of it. The footer reads `count/range`, e.g. `4/20km`.
+- **The cycled aircraft is bracketed** and is the one described in the right-hand column. It still advances on the Display Cycle timer, so the detail pane rotates through everything on the scope.
+- **Aircraft slightly beyond the radius are pinned to the rim** rather than dropped, since the fetchers can return one just outside the search circle.
+
+The web UI's ASCII preview does not render this view — the preview endpoint sends only the current card, so there is no aircraft list to plot. The panel is the only place it appears.
 
 ### ASCII Preview ###
 ![Web_Buzz](images/Web_Buzz.png)![Real_Buzz](images/Buzz.jpg)
