@@ -32,9 +32,10 @@ namespace
     //
     // Other States' military blocks are left out on purpose: they are not
     // sourced well enough to risk a false positive.  To extend this, add a
-    // range only with a source you can cite in the comment beside it.  For
-    // coverage beyond these two, the tar1090 database flag is the better
-    // signal — see the note on dbFlags in the README.
+    // range only with a source you can cite in the comment beside it.  Where
+    // tar1090 is the data source its database flag already covers the other
+    // States (see isMilitaryDbFlags), so this table matters most for the
+    // OpenSky fallback and for aircraft tar1090's database does not know.
     const HexRange kMilitaryRanges[] = {
         { 0xADF7C8, 0xAFFFFF },   // United States
         { 0x43C000, 0x43CFFF },   // United Kingdom
@@ -82,6 +83,14 @@ bool parseIcao24(const char *hex, uint32_t &out)
     return true;
 }
 
+bool isMilitaryDbFlags(int dbFlags)
+{
+    // Bit 0 is "military" in readsb's aircraft database flags (dbFlags & 1);
+    // bit 1 is "interesting", which includes things that are not military, so
+    // it must not be tested here.  -1 means the data did not come from tar1090.
+    return dbFlags > 0 && (dbFlags & 1) != 0;
+}
+
 bool isMilitaryAddress(uint32_t icao24)
 {
     for (const HexRange &r : kMilitaryRanges)
@@ -120,8 +129,11 @@ bool isAirlineCallsign(const char *callsign)
     return false;
 }
 
-FlightCategory classifyAircraft(const char *icao24, const char *callsign)
+FlightCategory classifyAircraft(const char *icao24, const char *callsign, int dbFlags)
 {
+    if (isMilitaryDbFlags(dbFlags))
+        return FLIGHT_CATEGORY_MILITARY;
+
     uint32_t address;
     if (parseIcao24(icao24, address) && isMilitaryAddress(address))
         return FLIGHT_CATEGORY_MILITARY;

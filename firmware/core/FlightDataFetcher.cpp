@@ -127,7 +127,7 @@ size_t FlightDataFetcher::fetchFlights(std::vector<StateVector> &outStates,
         }
 
         const FlightCategory category =
-            classifyAircraft(s.icao24.c_str(), s.callsign.c_str());
+            classifyAircraft(s.icao24.c_str(), s.callsign.c_str(), s.db_flags);
 
         // Military and GA: admitted straight from the state vector.
         if (category != FLIGHT_CATEGORY_AIRLINE)
