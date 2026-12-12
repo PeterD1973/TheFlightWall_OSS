@@ -88,6 +88,12 @@ struct RuntimeConfig
 
     // Filtering
     int      min_altitude_ft;               // ignore aircraft below this altitude; -1 = disabled
+    // Which non-airline traffic the cards and the radar detail column describe.
+    // The radar scope itself always plots everything; these only narrow what
+    // is described.  Both default to off, so a fresh install behaves as it
+    // always has — airline flights with a complete route and nothing else.
+    bool     show_military;
+    bool     show_ga;                       // general aviation, private, unidentified
 
     // Timing
     uint32_t fetch_interval_seconds;        // used when falling back to OpenSky

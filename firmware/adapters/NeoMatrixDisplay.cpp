@@ -9,6 +9,7 @@ Responsibilities:
 #include "adapters/NeoMatrixDisplay.h"
 #include "config/HardwareConfiguration.h"
 #include "config/RuntimeConfig.h"
+#include "core/FlightFilter.h"
 
 // ── Layout constants ─────────────────────────────────────────────────────────
 static constexpr int kOuterBorder = 1;
@@ -63,6 +64,12 @@ static constexpr int kRadarScopeMax  = 62;
 static constexpr uint8_t kRadarGreenR = 0;
 static constexpr uint8_t kRadarGreenG = 255;
 static constexpr uint8_t kRadarGreenB = 0;
+
+// Blips are coloured by category: green for airline (the scope's own colour),
+// red for military, amber for GA.  White is reserved for the aircraft the
+// detail column is describing, so it is never also a category colour.
+static constexpr uint8_t kRadarMilR = 255, kRadarMilG = 0,   kRadarMilB = 0;
+static constexpr uint8_t kRadarGaR  = 255, kRadarGaG  = 150, kRadarGaB  = 0;
 
 // Identity group at the top, telemetry group at the bottom, with the gap
 // between them doing the separating.
@@ -208,7 +215,31 @@ static String formatRouteShort(const FlightInfo &f)
                       ? f.origin.code_iata      : f.origin.code_icao;
     const String dest = f.destination.code_iata.length()
                       ? f.destination.code_iata : f.destination.code_icao;
+    // Military and GA traffic has no route; an empty string lets callers show
+    // something more useful than a bare "-".
+    if (orig.length() == 0 && dest.length() == 0)
+        return String();
     return orig + "-" + dest;
+}
+
+// "MIL" / "GA" for non-airline traffic, empty for airline.
+static String categoryLabel(const FlightInfo &f)
+{
+    switch (f.category)
+    {
+        case FLIGHT_CATEGORY_MILITARY: return String("MIL");
+        case FLIGHT_CATEGORY_GA:       return String("GA");
+        default:                       return String();
+    }
+}
+
+// The route where there is one, otherwise the category — so a card for
+// military or GA traffic says what it is where the route would have been,
+// rather than leaving a blank.
+static String routeOrCategory(const FlightInfo &f)
+{
+    const String route = formatRouteShort(f);
+    return route.length() ? route : categoryLabel(f);
 }
 
 // Distance in miles: the search radius is configured in kilometres, but every
@@ -487,10 +518,15 @@ void NeoMatrixDisplay::drawFlightText(int16_t x, int16_t y, int maxW,
               : (f.operator_iata.length()            ? f.operator_iata
               : (f.operator_icao.length()            ? f.operator_icao : f.operator_code));
     }
+    // Military and GA traffic has no airline; the callsign takes that slot
+    // rather than leaving it blank.
+    if (line1.length() == 0)
+        line1 = f.ident;
     drawTextLineFit(x, y + kLine1OffsetY, line1, maxW, color, 1);
 
-    // Line 2: Route IATA/ICAO — size-2 when it fits, size-1 otherwise
-    drawTextLineFit(x, y + kLine2OffsetY, formatRouteShort(f), maxW, color, 2);
+    // Line 2: Route IATA/ICAO — size-2 when it fits, size-1 otherwise.  For
+    // traffic with no route this carries the category instead ("MIL", "GA").
+    drawTextLineFit(x, y + kLine2OffsetY, routeOrCategory(f), maxW, color, 2);
 
     // Lines 3 / 3b: aircraft type and registration.
     // Each can be individually disabled via config.  When one is disabled the
@@ -577,6 +613,16 @@ void NeoMatrixDisplay::drawRouteNames(int16_t textY, const FlightInfo &f, uint16
 
     const String origin = label(f.origin);
     const String dest   = label(f.destination);
+
+    // No airports at all: military or GA traffic.  Say so, rather than leaving
+    // the two full-width rows empty.
+    if (origin.length() == 0 && dest.length() == 0)
+    {
+        const String cat = categoryLabel(f);
+        if (cat.length())
+            drawTextLine(kInset, textY + kReadOriginOffsetY, cat, color, 1);
+        return;
+    }
 
     if (origin.length())
         drawTextLine(x, textY + kReadOriginOffsetY, truncate(origin, maxChars), color, 1);
@@ -738,7 +784,7 @@ void NeoMatrixDisplay::drawRadarLeader(int16_t x, int16_t y,
 
 void NeoMatrixDisplay::drawRadarBlips(const std::vector<FlightInfo> &flights,
                                       const FlightInfo *selected,
-                                      uint16_t blipColor, uint16_t selectedColor)
+                                      const RadarPalette &palette)
 {
     const float range = (g_config.radius_km > 0.0) ? (float)g_config.radius_km : 1.0f;
 
@@ -759,9 +805,13 @@ void NeoMatrixDisplay::drawRadarBlips(const std::vector<FlightInfo> &flights,
         const int16_t x   = (int16_t)lroundf((float)kRadarCx + rr * sinf(ang));
         const int16_t y   = (int16_t)lroundf((float)kRadarCy - rr * cosf(ang));
 
-        // Colour alone separates the aircraft in the detail column from the
-        // rest: white against green, no bracket needed.
-        const uint16_t c = (&f == selected) ? selectedColor : blipColor;
+        // Category sets the colour; white overrides it for the aircraft the
+        // detail column is describing, so that one is always the one to find.
+        uint16_t c;
+        if (&f == selected)                              c = palette.selected;
+        else if (f.category == FLIGHT_CATEGORY_MILITARY) c = palette.military;
+        else if (f.category == FLIGHT_CATEGORY_GA)       c = palette.ga;
+        else                                             c = palette.airline;
         _matrix->drawPixel(x, y, c);
 
         if (!isnan(f.heading))
@@ -784,8 +834,9 @@ void NeoMatrixDisplay::drawRadarInfo(const FlightInfo *selected, uint16_t color)
 
         // Route completes the identity group.  Skipped when neither end is
         // known, rather than drawing a bare separator.
-        const String route = formatRouteShort(*selected);
-        if (route.length() > 1)
+        // Route for airline traffic, the category for military and GA.
+        const String route = routeOrCategory(*selected);
+        if (route.length() > 0)
             drawTextLine(kRadarInfoX, kRadarRouteY, truncate(route, 10), color);
 
         // Miles and a comma-separated altitude, the same as the card views.
@@ -804,13 +855,20 @@ void NeoMatrixDisplay::drawRadarInfo(const FlightInfo *selected, uint16_t color)
     }
 }
 
-void NeoMatrixDisplay::displayRadar(const std::vector<FlightInfo> &flights)
+void NeoMatrixDisplay::displayRadar(const std::vector<FlightInfo> &flights,
+                                    const FlightInfo *selected)
 {
     const uint16_t color = panelColor(g_config.text_color_r,
                                       g_config.text_color_g,
                                       g_config.text_color_b);
     const uint16_t white = panelColor(255, 255, 255);
     const uint16_t green = panelColor(kRadarGreenR, kRadarGreenG, kRadarGreenB);
+
+    RadarPalette palette;
+    palette.airline  = green;
+    palette.military = panelColor(kRadarMilR, kRadarMilG, kRadarMilB);
+    palette.ga       = panelColor(kRadarGaR,  kRadarGaG,  kRadarGaB);
+    palette.selected = white;
     // Rings sit behind the blips, so they are drawn at a third intensity:
     // bright enough to read the ranges off, dim enough not to hide an
     // aircraft sitting on one.
@@ -825,11 +883,9 @@ void NeoMatrixDisplay::displayRadar(const std::vector<FlightInfo> &flights)
     drawRadarScope(ring);
     _matrix->drawPixel(kRadarCx, kRadarCy, white);   // you are here
 
-    const FlightInfo *selected = nullptr;
-    if (!flights.empty() && _currentFlightIndex < flights.size())
-        selected = &flights[_currentFlightIndex];
-
-    drawRadarBlips(flights, selected, green, white);
+    // `selected` is chosen by displayFlights() from the filtered list; the
+    // scope itself plots every aircraft regardless.
+    drawRadarBlips(flights, selected, palette);
     drawRadarInfo(selected, color);
 }
 
@@ -904,89 +960,118 @@ void NeoMatrixDisplay::displayFlights(const std::vector<FlightInfo> &flights)
         _needsTelemetryUpdate = false;
     }
 
-    if (!flights.empty())
+    // Which aircraft the cards and the radar detail column may describe, as
+    // indices into `flights`.  The radar scope plots the whole list regardless;
+    // this only narrows what is talked about.  `flights` arrives sorted nearest
+    // first and filtering preserves that, so nearest-only is the first entry.
+    const uint8_t filterKey = (uint8_t)((g_config.show_military         ? 1 : 0) |
+                                        (g_config.show_ga               ? 2 : 0) |
+                                        (g_config.display_nearest_only  ? 4 : 0));
+    if (filterKey != _lastFilterKey)
+    {
+        // A setting changed in the web UI: redraw now, not at the next advance.
+        _lastFilterKey        = filterKey;
+        _needsFullRedraw      = true;
+        _needsTelemetryUpdate = false;
+    }
+
+    _shown.clear();
+    for (size_t i = 0; i < flights.size(); ++i)
+        if (isDisplayable(flights[i]))
+            _shown.push_back(i);
+    if (g_config.display_nearest_only && _shown.size() > 1)
+        _shown.resize(1);
+
+    if (!_shown.empty())
     {
         const unsigned long now        = millis();
         const unsigned long intervalMs = g_config.display_cycle_seconds * 1000UL;
 
         // Advance to the next flight when the cycle timer expires.
-        // This triggers a full card redraw, not just a telemetry refresh.
-        if (flights.size() > 1 && now - _lastCycleMs >= intervalMs)
+        // This triggers a full redraw, not just a telemetry refresh.
+        if (_shown.size() > 1 && now - _lastCycleMs >= intervalMs)
         {
             _lastCycleMs        = now;
-            _currentFlightIndex = (_currentFlightIndex + 1) % flights.size();
+            _currentFlightIndex = (_currentFlightIndex + 1) % _shown.size();
             _needsFullRedraw    = true;
             _needsTelemetryUpdate = false;
         }
-        else if (flights.size() == 1)
+        else if (_shown.size() == 1)
         {
             _currentFlightIndex = 0;
         }
 
-        // Guard against the flight list shrinking while an index is live
-        if (_currentFlightIndex >= flights.size())
+        // Guard against the list shrinking while an index is live
+        if (_currentFlightIndex >= _shown.size())
         {
             _currentFlightIndex = 0;
             _needsFullRedraw    = true;
             _needsTelemetryUpdate = false;
-        }
-
-        const FlightInfo &f = flights[_currentFlightIndex];
-
-        // If the flight identity at the current slot changed (e.g. a plane
-        // left range and a new one took its position), upgrade to a full redraw
-        // so the logo and route block reflects the new aircraft.
-        if (_needsTelemetryUpdate && f.ident != _renderedCallsign)
-        {
-            _needsFullRedraw    = true;
-            _needsTelemetryUpdate = false;
-        }
-
-        // The radar shows every aircraft at once, so new data moves blips all
-        // over the scope — there is no two-line telemetry repaint to make, and
-        // both triggers mean the same thing: draw it again.
-        if (radarView())
-        {
-            if (_needsFullRedraw || _needsTelemetryUpdate)
-            {
-                _needsFullRedraw      = false;
-                _needsTelemetryUpdate = false;
-                _renderedCallsign     = f.ident;
-                displayRadar(flights);
-            }
-            return;
-        }
-
-        if (_needsFullRedraw)
-        {
-            _needsFullRedraw    = false;
-            _needsTelemetryUpdate = false;
-            _renderedCallsign   = f.ident;
-            _matrix->fillScreen(0);
-            displaySingleFlightCard(f);
-        }
-        else if (_needsTelemetryUpdate)
-        {
-            // New data arrived but the same flight card is showing — update
-            // only the two telemetry lines without touching the rest of the card.
-            _needsTelemetryUpdate = false;
-            updateTelemetryLines(f);
         }
     }
-    else
+
+    const FlightInfo *current = nullptr;
+    _currentSourceIndex = kNoFlight;
+    if (!_shown.empty())
+    {
+        _currentSourceIndex = _shown[_currentFlightIndex];
+        current = &flights[_currentSourceIndex];
+    }
+
+    // The radar shows every aircraft at once, so new data moves blips all over
+    // the scope — there is no two-line telemetry repaint to make, and both
+    // triggers mean the same thing: draw it again.  It also draws when there is
+    // nothing to describe, since an empty or all-filtered scope still answers
+    // "is anything up there?".
+    if (radarView())
+    {
+        if (_needsFullRedraw || _needsTelemetryUpdate)
+        {
+            _needsFullRedraw      = false;
+            _needsTelemetryUpdate = false;
+            _renderedCallsign     = current ? current->ident : String();
+            displayRadar(flights, current);
+        }
+        return;
+    }
+
+    if (current == nullptr)
     {
         if (_needsFullRedraw || _needsTelemetryUpdate)
         {
             _needsFullRedraw    = false;
             _needsTelemetryUpdate = false;
             _renderedCallsign   = "";
-            // An empty scope still says something — the rings and the range
-            // are the answer to "is anything up there?".
-            if (radarView())
-                displayRadar(flights);
-            else
-                displayLoadingScreen();
+            displayLoadingScreen();
         }
+        return;
+    }
+
+    const FlightInfo &f = *current;
+
+    // If the flight identity at the current slot changed (e.g. a plane
+    // left range and a new one took its position), upgrade to a full redraw
+    // so the logo and route block reflects the new aircraft.
+    if (_needsTelemetryUpdate && f.ident != _renderedCallsign)
+    {
+        _needsFullRedraw    = true;
+        _needsTelemetryUpdate = false;
+    }
+
+    if (_needsFullRedraw)
+    {
+        _needsFullRedraw    = false;
+        _needsTelemetryUpdate = false;
+        _renderedCallsign   = f.ident;
+        _matrix->fillScreen(0);
+        displaySingleFlightCard(f);
+    }
+    else if (_needsTelemetryUpdate)
+    {
+        // New data arrived but the same flight card is showing — update
+        // only the two telemetry lines without touching the rest of the card.
+        _needsTelemetryUpdate = false;
+        updateTelemetryLines(f);
     }
 }
 

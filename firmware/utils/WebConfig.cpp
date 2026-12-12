@@ -220,6 +220,8 @@ void WebConfig::handleGetConfig(WiFiClient &c)
     doc["text_color_g"]                  = g_config.text_color_g;
     doc["text_color_b"]                  = g_config.text_color_b;
     doc["display_nearest_only"]          = g_config.display_nearest_only;
+    doc["show_military"]                 = g_config.show_military;
+    doc["show_ga"]                       = g_config.show_ga;
     doc["display_border"]                = g_config.display_border;
     doc["show_flight_number_with_logo"]  = g_config.show_flight_number_with_logo;
     doc["show_aircraft_type"]            = g_config.show_aircraft_type;
@@ -290,6 +292,8 @@ void WebConfig::handlePostConfig(WiFiClient &c, const Req &r)
     g_config.text_color_b       = (uint8_t)(doc["text_color_b"]       | (int)g_config.text_color_b);
 
     g_config.display_nearest_only         = doc["display_nearest_only"]         | g_config.display_nearest_only;
+    g_config.show_military                = doc["show_military"]                | g_config.show_military;
+    g_config.show_ga                      = doc["show_ga"]                      | g_config.show_ga;
     g_config.display_border               = doc["display_border"]               | g_config.display_border;
     g_config.show_flight_number_with_logo = doc["show_flight_number_with_logo"] | g_config.show_flight_number_with_logo;
     g_config.show_aircraft_type           = doc["show_aircraft_type"]           | g_config.show_aircraft_type;
@@ -436,6 +440,10 @@ void WebConfig::handleGetDisplay(WiFiClient &c)
                                  : (f.aircraft_display_name_short.length()
                                         ? f.aircraft_display_name_short : f.aircraft_code);
         doc["registration"]  = f.registration;
+        // "MIL" / "GA" for traffic with no route, so the preview shows what the
+        // panel shows in that slot.  Empty for airline traffic.
+        doc["category"] = (f.category == FLIGHT_CATEGORY_MILITARY) ? "MIL"
+                        : (f.category == FLIGHT_CATEGORY_GA)       ? "GA" : "";
 
         // Telemetry — FlightInfo stores display-ready units (ft, kt, deg, fpm).
         // Ground speed goes out in knots, matching what buildTelemetryLine1()
@@ -593,6 +601,8 @@ const char kHtmlPage[] =
 "<input type=\"number\" min=\"0\" max=\"255\" id=\"text_color_b\" placeholder=\"B\">"
 "</div></div>"
 "<label class=\"ck\"><input type=\"checkbox\" id=\"display_nearest_only\">Nearest flight only</label>"
+"<label class=\"ck\"><input type=\"checkbox\" id=\"show_military\">Show military aircraft <small>(cards and radar detail)</small></label>"
+"<label class=\"ck\"><input type=\"checkbox\" id=\"show_ga\">Show GA / private aircraft <small>(cards and radar detail)</small></label>"
 "<label class=\"ck\"><input type=\"checkbox\" id=\"display_border\">Show border</label>"
 "<label class=\"ck\"><input type=\"checkbox\" id=\"show_flight_number_with_logo\">Flight number with logo</label>"
 "<label class=\"ck\"><input type=\"checkbox\" id=\"show_aircraft_type\">Show aircraft type</label>"
@@ -687,7 +697,7 @@ const char kHtmlPage[] =
 "'fetch_interval_seconds','local_fetch_interval_seconds','display_cycle_seconds',"
 "'aeroapi_cache_ttl_seconds','aeroapi_fail_cache_ttl_seconds',"
 "'night_brightness','panel_color_order'].forEach(function(k){d[k]=parseInt(document.getElementById(k).value);});"
-"['display_nearest_only','display_border','show_flight_number_with_logo',"
+"['display_nearest_only','show_military','show_ga','display_border','show_flight_number_with_logo',"
 "'show_aircraft_type','show_aircraft_registration','swap_aircraft_type_reg',"
 "'display_flip','night_mode_enabled','opensky_priority'].forEach(function(k){d[k]=document.getElementById(k).checked;});"
 "d.screen_facing=document.getElementById('screen_facing').value;"
@@ -869,6 +879,7 @@ const char kHtmlPage[] =
 "    ds(tX,tY+21,tr(acft(d,rC),rC),1);"
 // Airport rows: indented past a 7px arrow drawn on the destination row only
 "    var aX=kI+7+2,aC=Math.floor((128-kI-aX)/6);"
+"    if(!(d.origin_name||d.origin||d.dest_name||d.dest)){ds(kI,tY+33,d.category||'',1);}"
 "    ds(aX,tY+33,tr(d.origin_name||d.origin||'',aC),1);"
 "    if(d.dest_name||d.dest){da(kI,tY+42,2);ds(aX,tY+42,tr(d.dest_name||d.dest||'',aC),1);}"
 // Single telemetry row: altitude/speed left, arrow + distance sharing the right
@@ -885,9 +896,9 @@ const char kHtmlPage[] =
 "  }"
 // Line 1: airline name or flight ident
 "  var fnl=document.getElementById('show_flight_number_with_logo').checked;"
-"  df(tX,tY,(fnl&&d.has_logo)?(d.ident_iata||d.ident||''):(d.airline_name||''),tW,1);"
+"  df(tX,tY,(fnl&&d.has_logo)?(d.ident_iata||d.ident||''):(d.airline_name||d.ident||''),tW,1);"
 // Line 2: route (size-2 if fits)
-"  df(tX,tY+9,(d.origin||'')+'-'+(d.dest||''),tW,2);"
+"  df(tX,tY+9,(d.origin||d.dest)?(d.origin||'')+'-'+(d.dest||''):(d.category||''),tW,2);"
 // Lines 3/3b: aircraft type and registration
 "  var sT=document.getElementById('show_aircraft_type').checked;"
 "  var sR=document.getElementById('show_aircraft_registration').checked;"

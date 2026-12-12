@@ -22,6 +22,7 @@ Configuration: UserConfiguration (location/filters/colors), TimingConfiguration 
 #include "adapters/AirportNameStore.h"
 #include "adapters/IataCodeStore.h"
 #include "core/FlightDataFetcher.h"
+#include "core/FlightFilter.h"
 #include "adapters/NeoMatrixDisplay.h"
 #include "utils/TelnetLogger.h"
 #include "utils/WebConfig.h"
@@ -405,6 +406,12 @@ void loop()
 
         for (const auto &f : g_flights)
         {
+            // The list now carries every aircraft in range, so the radar can
+            // plot them.  The per-state-vector lines above already cover those;
+            // the full dump is only for flights that will actually be described.
+            if (!isDisplayable(f))
+                continue;
+
             Log.println("=== FLIGHT INFO ===");
             Log.printf("Ident: %s\n", f.ident.c_str());
             Log.printf("Ident ICAO: %s\n", f.ident_icao.c_str());

@@ -58,6 +58,8 @@ static void applyDefaults(RuntimeConfig &c)
 
     c.opensky_priority               = false;
     c.min_altitude_ft                = 100;
+    c.show_military                  = false;
+    c.show_ga                        = false;
 
     c.fetch_interval_seconds        = TimingConfiguration::FETCH_INTERVAL_SECONDS;
     c.local_fetch_interval_seconds  = TimingConfiguration::LOCAL_FETCH_INTERVAL_SECONDS;
@@ -110,6 +112,8 @@ void loadConfig()
 
     g_config.opensky_priority              = p.getBool("osky_pri",  g_config.opensky_priority);
     g_config.min_altitude_ft               = p.getInt("min_alt",   g_config.min_altitude_ft);
+    g_config.show_military                 = p.getBool("show_mil", g_config.show_military);
+    g_config.show_ga                       = p.getBool("show_ga",  g_config.show_ga);
 
     g_config.fetch_interval_seconds        = p.getUInt("fetch_iv",   g_config.fetch_interval_seconds);
     g_config.local_fetch_interval_seconds  = p.getUInt("local_iv",   g_config.local_fetch_interval_seconds);
@@ -176,6 +180,8 @@ void saveConfig()
 
     p.putBool("osky_pri",  g_config.opensky_priority);
     p.putInt("min_alt",    g_config.min_altitude_ft);
+    p.putBool("show_mil",  g_config.show_military);
+    p.putBool("show_ga",   g_config.show_ga);
 
     p.putUInt("fetch_iv",  g_config.fetch_interval_seconds);
     p.putUInt("local_iv",  g_config.local_fetch_interval_seconds);

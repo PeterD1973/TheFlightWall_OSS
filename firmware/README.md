@@ -194,6 +194,7 @@ The Web Interface allows a variety of options to be set, shows an approximation 
  - Screen Orientation: Setting this calibrates the aircraft direction arrow, and sets which compass direction is "up" on the radar
  - Text Colour
  - Nearest Flight Only: Setting this will show only the nearest flight instead of cycling those within range
+ - Show Military Aircraft / Show GA / Private Aircraft: Both off by default. They control which non-airline traffic the cards and the radar detail column describe; the radar scope always plots everything. See below.
  - Show Border
  - Flight Number with Logo: If a logo is available, the airline name is replaced by the flight number
  - Show Aircraft Type
@@ -214,12 +215,33 @@ The radar view replaces the flight card with a plan-position scope: every aircra
 - **Up is whatever Screen Orientation says the panel faces**, not north. This matches the direction arrow in the other views, so a blip's position on the panel is where the aircraft actually is as you look at the wall. Set Screen Orientation to `N` if you would rather read it as a conventional north-up chart.
 - **The outer ring is your search radius**, with rings at one third and two thirds of it.
 - **Each aircraft carries a leader line** showing its direction of travel. Leaders are a fixed length rather than scaled by speed — at a 29px radius a speed-scaled leader would vary over about three pixels and read as noise. A leader may overshoot the outer ring slightly, which is what a track leaving the scope looks like.
-- **The scope is green**, independent of the Text Colour setting, with the rings at a third of that brightness. Other aircraft are green at full brightness; the aircraft described in the detail column is white — colour alone distinguishes it.
+- **The scope is green**, independent of the Text Colour setting, with the rings at a third of that brightness. Aircraft are coloured by category — **green** for airline, **red** for military, **amber** for GA — and the aircraft described in the detail column is **white**, whatever its category, so it is always the one to find.
+- **The scope plots everything; the detail column follows the filter.** Military and GA aircraft appear on the scope even when the settings above are off, but are only described in the detail column (and on the cards) when you have turned them on.
 - **The detail column** carries the identity (callsign, type, route as `LHR-JFK`) at the top and the telemetry (distance, altitude, speed) at the bottom. It advances on the Display Cycle timer, so it rotates through everything on the scope.
 - **Distance is shown in miles** and altitude carries a thousands separator (`7mi`, `36,100ft`), matching the card views, which share the same formatters. The search radius itself stays in kilometres, since that is the unit it is configured in.
 - **Aircraft slightly beyond the radius are pinned to the rim** rather than dropped, since the fetchers can return one just outside the search circle.
 
 The web UI's ASCII preview does not render this view — the preview endpoint sends only the current card, so there is no aircraft list to plot. The panel is the only place it appears.
+
+### Military and GA traffic ###
+
+Until now only airline flights with a known route ever reached the display. The fetcher now admits **every** aircraft it can see and sorts each into one of three categories, so the radar scope can plot all of them:
+
+| Category | How it is decided |
+|---|---|
+| **Military** | The aircraft's 24-bit transponder address falls in a known military block, **or** its callsign begins with a known military operator designator followed by a digit (`RCH4501`). Checked first, because military callsigns are shaped exactly like airline ones. |
+| **Airline** | An airline-style callsign: a 2–3 letter operator code then a digit (`BAW117`). |
+| **GA** | Everything else — registrations used as callsigns, aircraft broadcasting no callsign at all, anything unidentified. |
+
+Military and GA aircraft are built straight from the ADS-B data. Neither has route data in any source this project uses, so looking them up would only spend the API budget; they cost no extra network calls.
+
+Which of them the cards and the radar detail column describe is controlled by **Show Military Aircraft** and **Show GA / Private Aircraft** in the web UI, both off by default so a fresh install behaves exactly as before. When on, a card for such an aircraft shows its callsign where the airline name would be, and `MIL` or `GA` where the route would be.
+
+**Coverage is deliberately limited, and worth knowing about.** ICAO allocates address blocks to States and each State divides its own, so there is no single published list of military ranges, and a wrong range would paint civil aircraft as military. The table in `firmware/core/AircraftClassifier.cpp` therefore holds only the **United States** (`ADF7C8–AFFFFF`) and **United Kingdom** (`43C000–43CFFF`) blocks. The US boundary is checked arithmetically — the 915,399 valid N-numbers fill the civil block up to `ADF7C7` exactly — but the UK block comes from established usage and was not verified against a primary source, and the same is true of most of the callsign prefixes (only `NAG`, the NATO E-3A fleet, is confirmed, in FAA JO 7340.2). Military aircraft from other States will be classed as GA or airline unless their callsign matches.
+
+If you use a local tar1090 receiver there is a better signal available: it carries a `dbFlags` field in `aircraft.json`, populated from a maintained aircraft database, with bit 0 marking military. That is not used yet.
+
+Other limits: at most 64 aircraft are carried per fetch cycle (the nearest, since the list is sorted by distance), because each one is a `FlightInfo` on a heap that the TLS stack also needs contiguous blocks from.
 
 ### ASCII Preview ###
 ![Web_Buzz](images/Web_Buzz.png)![Real_Buzz](images/Buzz.jpg)

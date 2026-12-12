@@ -3,9 +3,16 @@
 #include <Arduino.h>
 #include <vector>
 #include "AirportInfo.h"
+#include "FlightCategory.h"
 
 struct FlightInfo
 {
+    // What kind of traffic this is, and the transponder address it was decided
+    // from.  Both are set fresh from the state vector every fetch cycle, so
+    // neither is ever read back from the enrichment cache.
+    String         icao24;
+    FlightCategory category = FLIGHT_CATEGORY_AIRLINE;
+
     // Flight identifiers
     String ident;
     String ident_icao;
