@@ -21,7 +21,9 @@ Configuration: UserConfiguration (location/filters/colors), TimingConfiguration 
 #include "adapters/LocalLogoStore.h"
 #include "adapters/AirportNameStore.h"
 #include "adapters/IataCodeStore.h"
+#include "adapters/OwnerStore.h"
 #include "core/FlightDataFetcher.h"
+#include "core/FlightFilter.h"
 #include "adapters/NeoMatrixDisplay.h"
 #include "utils/TelnetLogger.h"
 #include "utils/WebConfig.h"
@@ -34,6 +36,7 @@ static FallbackStateVectorFetcher g_stateFetcher(&g_tar1090, &g_openSky);
 static HexDbFetcher               g_hexDb;
 static AeroAPIFetcher             g_aeroApi;
 static IataCodeStore              g_iataCodes;
+static OwnerStore                 g_owners;
 static OpenSkyRouteFetcher        g_openSkyRoute(g_openSky, g_iataCodes);
 // Chain: hexdb → AeroAPI (if key set) → OpenSky flights endpoint (if creds set)
 static FallbackFlightFetcher      g_aeroApiFallback(&g_aeroApi, &g_openSkyRoute);
@@ -180,6 +183,10 @@ void setup()
     // needs it; failure is non-fatal and leaves ICAO codes on display.
     g_iataCodes.initialize();
 
+    // Aircraft owner table, same filesystem again.  Generated per user from the
+    // celebplanes.com API, so its absence is normal: owners are simply not shown.
+    g_owners.initialize();
+
     // Rapid power-cycle escape hatch.  When saved credentials are wrong the web
     // UI is unreachable, so there is no software route back in; cycling the
     // power three times without letting the device settle forces setup mode.
@@ -280,7 +287,7 @@ void setup()
                    strlen(g_config.aeroapi_key)       > 0 ? " + AeroAPI fallback"       : "",
                    strlen(g_config.opensky_client_id) > 0 ? " + OpenSky route fallback" : "");
     g_fetcher = new FlightDataFetcher(&g_stateFetcher, &g_flightFetcher,
-                                      &g_logoStore, &g_airportNames);
+                                      &g_logoStore, &g_airportNames, &g_owners);
 
     // Force the first fetch to fire on the very first loop() iteration rather
     // than waiting a full FETCH_INTERVAL_SECONDS from boot.
@@ -405,10 +412,18 @@ void loop()
 
         for (const auto &f : g_flights)
         {
+            // The list now carries every aircraft in range, so the radar can
+            // plot them.  The per-state-vector lines above already cover those;
+            // the full dump is only for flights that will actually be described.
+            if (!isDisplayable(f))
+                continue;
+
             Log.println("=== FLIGHT INFO ===");
             Log.printf("Ident: %s\n", f.ident.c_str());
             Log.printf("Ident ICAO: %s\n", f.ident_icao.c_str());
             Log.printf("Ident IATA: %s\n", f.ident_iata.c_str());
+            if (f.owner.length())
+                Log.printf("Owner: %s\n", f.owner.c_str());
             Log.printf("Airline: %s\n", f.airline_display_name_full.c_str());
             Log.printf("Aircraft: %s\n",
                        (f.aircraft_display_name_short.length()

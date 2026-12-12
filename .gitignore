@@ -4,3 +4,11 @@ misc
 firmware/.pio
 firmware/config/WiFiConfiguration.h
 firmware/config/APIConfiguration.h
+
+# Aircraft owner data from the celebplanes.com API.  Its terms forbid redistributing it,
+# so the table and the response cache are generated per user and never committed.
+firmware/data/owners.bin
+tools/.celebplanes_cache/
+
+# Python bytecode
+__pycache__/

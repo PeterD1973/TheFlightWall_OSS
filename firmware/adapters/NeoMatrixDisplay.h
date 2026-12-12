@@ -22,15 +22,29 @@ public:
     // advance, which triggers a full fillScreen + redraw.
     void invalidate() { _needsTelemetryUpdate = true; }
 
-    // Index of the flight card currently rendered on screen.
-    size_t currentFlightIndex() const { return _currentFlightIndex; }
+    // Returned by currentFlightIndex() when nothing is being described.
+    static constexpr size_t kNoFlight = (size_t)-1;
+
+    // Index, into the list last passed to displayFlights(), of the flight the
+    // card or radar detail column is describing — or kNoFlight when the filter
+    // leaves nothing to describe.  This is NOT the position in the cycle: the
+    // cycle runs over the displayable subset, and callers need to index the
+    // full list.
+    size_t currentFlightIndex() const { return _currentSourceIndex; }
 
 private:
     uint16_t _matrixWidth = 0;
     uint16_t _matrixHeight = 0;
     MatrixPanel_I2S_DMA *_matrix = nullptr;
 
+    // Position in the cycle, i.e. an index into _shown (not into the caller's list).
     size_t        _currentFlightIndex  = 0;
+    // Index into the caller's list of the flight being described; see currentFlightIndex().
+    size_t        _currentSourceIndex  = kNoFlight;
+    // Indices, into the caller's list, of the flights the filter lets us describe.
+    // Rebuilt on every displayFlights() call; kept as a member only so the
+    // vector's storage is reused rather than reallocated every second.
+    std::vector<size_t> _shown;
     unsigned long _lastCycleMs         = 0;
     // Full redraw: set on first paint, cycle advance, or identity change.
     bool          _needsFullRedraw     = true;
@@ -44,6 +58,9 @@ private:
     bool    _lastFlip       = false;
     // Layout the card on screen was drawn with; a change forces a full redraw.
     uint8_t _lastView       = 0;
+    // Which traffic the filter admits (show_military, show_ga, nearest-only);
+    // a change redraws at once rather than waiting for the next cycle advance.
+    uint8_t _lastFilterKey  = 0;
 
     // Permute a colour to match how this panel wires its R/G/B data lines.
     // Every colour the class emits goes through one of these two.
@@ -74,5 +91,20 @@ private:
     String buildTelemetryLine2(const FlightInfo &f);
     String truncate(const String &text, int maxChars);
     void displaySingleFlightCard(const FlightInfo &f);
+    // Radar view: the whole flight list at once, so unlike the card views this
+    // takes the vector rather than one FlightInfo.  The cycled flight is the
+    // one highlighted on the scope and detailed in the right-hand column.
+    // Blip colours: one per traffic category, plus white for the aircraft the
+    // detail column is describing.
+    struct RadarPalette { uint16_t airline, military, ga, priv, selected; };
+    void displayRadar(const std::vector<FlightInfo> &flights, const FlightInfo *selected);
+    void drawRadarScope(uint16_t ringColor);
+    void drawRadarBlips(const std::vector<FlightInfo> &flights,
+                        const FlightInfo *selected,
+                        const RadarPalette &palette);
+    // Short line from a blip showing which way the aircraft is travelling,
+    // clipped to the scope so it cannot run into the detail column.
+    void drawRadarLeader(int16_t x, int16_t y, float headingDeg, uint16_t color);
+    void drawRadarInfo(const FlightInfo *selected, uint16_t color);
     void displayLoadingScreen();
 };

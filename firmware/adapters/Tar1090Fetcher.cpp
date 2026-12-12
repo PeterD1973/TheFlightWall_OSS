@@ -42,6 +42,7 @@ bool Tar1090Fetcher::fetchStateVectors(double centerLat,
     filter["aircraft"][0]["flight"]    = true;
     filter["aircraft"][0]["r"]         = true;   // registration / tail number
     filter["aircraft"][0]["t"]         = true;   // ICAO aircraft type code
+    filter["aircraft"][0]["dbFlags"]   = true;   // database flags; bit 0 = military
     filter["aircraft"][0]["lat"]       = true;
     filter["aircraft"][0]["lon"]       = true;
     filter["aircraft"][0]["alt_baro"]  = true;
@@ -114,6 +115,10 @@ bool Tar1090Fetcher::fetchStateVectors(double centerLat,
         String typ = a["t"] | "";
         typ.trim();
         s.aircraft_type = typ;
+
+        // Omitted by tar1090 when the aircraft has no flags, so a missing key
+        // reads as 0: "tar1090 is the source, and has nothing to say".
+        s.db_flags = a["dbFlags"] | 0;
 
         s.lat       = lat;
         s.lon       = lon;

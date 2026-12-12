@@ -2,25 +2,78 @@
 Purpose: Orchestrate fetching and enrichment of flight data for display.
 Flow:
 1) Use BaseStateVectorFetcher to fetch nearby state vectors by geo filter.
-2) For every callsign, fetch enrichment data (hexdb primary, AeroAPI fallback),
+2) Classify every aircraft as airline, military or GA (AircraftClassifier).
+3) Airline traffic: fetch enrichment data (hexdb primary, AeroAPI fallback),
    then humanise it: aircraft type name from the CDN, airport names from the
    local LittleFS table.
-3) Filter: discard flights without both origin and destination (GA, unidentified).
-4) Sort by distance (nearest first); optionally trim to nearest only.
-Output: Returns displayable flight count; fills outStates/outFlights.
+   Military and GA: admitted from the state vector alone.  Neither has route
+   data in any source we use, so a lookup would only spend the API budget.
+4) Sort by distance (nearest first).
+Output: fills outStates/outFlights with EVERYTHING seen, so the radar scope can
+plot all of it.  Which of those the cards and the radar detail column may
+describe is decided later by isDisplayable() (core/FlightFilter.h).  Returns the
+number that are displayable.
 */
 #include <algorithm>
 #include "core/FlightDataFetcher.h"
 #include "config/RuntimeConfig.h"
+#include "core/AircraftClassifier.h"
+#include "core/FlightFilter.h"
 #include "adapters/FlightWallFetcher.h"
 #include "utils/TelnetLogger.h"
+
+// Upper bound on aircraft carried per cycle.  Every one is a FlightInfo with
+// its own heap strings, and the heap is the scarce resource here — it is also
+// what the TLS stack needs contiguous blocks of.  States are sorted nearest
+// first, so what gets dropped is the farthest traffic.
+static constexpr size_t kMaxPlottedAircraft = 64;
+
+// Overwrite the live fields from the current state vector, converting to the
+// display units: feet, knots, feet per minute.
+static void applyTelemetry(FlightInfo &info, const StateVector &s)
+{
+    if (!isnan(s.baro_altitude)) info.baro_altitude  = s.baro_altitude * 3.28084;
+    if (!isnan(s.velocity))      info.velocity       = s.velocity      * 1.94384;
+    if (!isnan(s.heading))       info.heading        = s.heading;
+    if (!isnan(s.vertical_rate)) info.vertical_rate  = s.vertical_rate * 196.85;
+    info.distance_km = s.distance_km;
+    info.bearing_deg = s.bearing_deg;
+}
+
+// A flight built from the state vector alone: no lookups, no network.  What it
+// carries is whatever the ADS-B source volunteered — registration and type from
+// tar1090 when that is the source, nothing extra from OpenSky.
+static FlightInfo makeBasicFlight(const StateVector &s, FlightCategory category)
+{
+    FlightInfo f;
+    f.icao24        = s.icao24;
+    f.category      = category;
+    f.registration  = s.registration;
+    f.aircraft_code = s.aircraft_type;
+
+    // Something has to identify the aircraft: its callsign, failing that its
+    // tail number, failing that the bare transponder address.
+    if (s.callsign.length())          f.ident = s.callsign;
+    else if (s.registration.length()) f.ident = s.registration;
+    else { f.ident = s.icao24; f.ident.toUpperCase(); }
+
+    applyTelemetry(f, s);
+    return f;
+}
 
 FlightDataFetcher::FlightDataFetcher(BaseStateVectorFetcher *stateFetcher,
                                      BaseFlightFetcher      *flightFetcher,
                                      BaseLogoStore          *logoStore,
-                                     AirportNameStore       *airportNames)
+                                     AirportNameStore       *airportNames,
+                                     OwnerStore             *owners)
     : _stateFetcher(stateFetcher), _flightFetcher(flightFetcher),
-      _logoStore(logoStore), _airportNames(airportNames) {}
+      _logoStore(logoStore), _airportNames(airportNames), _owners(owners) {}
+
+void FlightDataFetcher::applyOwner(FlightInfo &f)
+{
+    if (_owners && f.icao24.length())
+        _owners->getOwner(f.icao24, f.owner);
+}
 
 size_t FlightDataFetcher::fetchFlights(std::vector<StateVector> &outStates,
                                        std::vector<FlightInfo> &outFlights)
@@ -54,33 +107,51 @@ size_t FlightDataFetcher::fetchFlights(std::vector<StateVector> &outStates,
             return a.distance_km < b.distance_km;
         });
 
-    // Returns true for ICAO commercial flight numbers: 2-3 letter airline code
-    // (e.g. BAW, EZY, AA) immediately followed by a digit at position 2 or 3.
-    // Filters out registrations (GBIZG, N1234X) and all-alpha squawks that
-    // hexdb will never have route data for.
-    auto isCommercialCallsign = [](const String &cs) -> bool {
-        if (cs.length() < 3) return false;
-        for (int i = 0; i < (int)cs.length(); ++i) {
-            if (isdigit((unsigned char)cs[i]))
-                return i >= 2 && i <= 3;
-            if (i >= 3) break;
-        }
-        return false;
-    };
+    // One allocation up front rather than doubling its way up; clear() keeps
+    // the capacity, so after the first busy cycle this costs nothing.
+    outFlights.reserve(std::min(outStates.size(), kMaxPlottedAircraft));
 
     FlightWallFetcher fw;
     const size_t totalStates = outStates.size();
     size_t stateIdx = 0;
+
+    // In nearest-only mode, once the nearest displayable flight has been found
+    // there is nothing left to look up — but the radar scope still wants the
+    // remaining traffic plotted.  So the loop carries on, and the rest are
+    // admitted without spending any further network calls.
+    bool lookupsExhausted = false;
+
     for (const StateVector &s : outStates)
     {
         ++stateIdx;
-        if (s.callsign.length() == 0)
-            continue;
 
-        if (!isCommercialCallsign(s.callsign))
+        if (outFlights.size() >= kMaxPlottedAircraft)
         {
-            Log.printf("FlightDataFetcher: [%u/%u] skipping %s (non-commercial)\n",
-                       stateIdx, totalStates, s.callsign.c_str());
+            Log.printf("FlightDataFetcher: carrying %u aircraft already — dropping the "
+                       "%u farthest\n", (unsigned)kMaxPlottedAircraft,
+                       (unsigned)(totalStates - stateIdx + 1));
+            break;
+        }
+
+        const FlightCategory category =
+            classifyAircraft(s.icao24.c_str(), s.callsign.c_str(), s.db_flags);
+
+        // Military and GA: admitted straight from the state vector.
+        if (category != FLIGHT_CATEGORY_AIRLINE)
+        {
+            FlightInfo basic = makeBasicFlight(s, category);
+            applyOwner(basic);
+            outFlights.push_back(basic);
+
+            if (g_config.display_nearest_only && !lookupsExhausted &&
+                isDisplayable(outFlights.back()))
+            {
+                lookupsExhausted = true;
+                Log.printf("FlightDataFetcher: nearest displayable flight (%s) is %s — "
+                           "no further lookups\n", outFlights.back().ident.c_str(),
+                           basic.owner.length()                   ? "private"
+                           : category == FLIGHT_CATEGORY_MILITARY ? "military" : "GA");
+            }
             continue;
         }
 
@@ -94,6 +165,12 @@ size_t FlightDataFetcher::fetchFlights(std::vector<StateVector> &outStates,
             info = it->second.info;
             Log.printf("FlightDataFetcher: [%u/%u] cache hit for %s\n",
                        stateIdx, totalStates, s.callsign.c_str());
+        }
+        else if (lookupsExhausted)
+        {
+            // Nearest-only and the nearest displayable flight is already in
+            // hand: plot this one from the state vector, no network call.
+            info.ident = s.callsign;
         }
         else
         {
@@ -172,12 +249,12 @@ size_t FlightDataFetcher::fetchFlights(std::vector<StateVector> &outStates,
             _logoStore->getAirlineLogo(info.operator_icao, info.airline_logo_rgb565);
 
         // Always apply live telemetry from the current StateVector
-        if (!isnan(s.baro_altitude)) info.baro_altitude  = s.baro_altitude * 3.28084;
-        if (!isnan(s.velocity))      info.velocity       = s.velocity      * 1.94384;
-        if (!isnan(s.heading))       info.heading        = s.heading;
-        if (!isnan(s.vertical_rate)) info.vertical_rate  = s.vertical_rate * 196.85;
-        info.distance_km = s.distance_km;
-        info.bearing_deg = s.bearing_deg;
+        applyTelemetry(info, s);
+
+        // Never read back from the cache: set fresh every cycle.
+        info.icao24   = s.icao24;
+        info.category = category;
+        applyOwner(info);       // after the cache read, so an owner is never cached
 
         // Apply local ADS-B enrichment as fallback — only fills gaps left by
         // AeroAPI (or when AeroAPI is not configured / unreachable).
@@ -189,42 +266,40 @@ size_t FlightDataFetcher::fetchFlights(std::vector<StateVector> &outStates,
 
         outFlights.push_back(info);
 
-        // Early exit when showing only the nearest flight — stop as soon as we
-        // have one routed result so distant aircraft don't consume hexdb calls.
-        if (g_config.display_nearest_only)
+        // Showing only the nearest flight: stop spending API calls as soon as
+        // one displayable result is in hand, so distant aircraft don't consume
+        // hexdb budget.  The loop itself carries on — see lookupsExhausted.
+        if (g_config.display_nearest_only && !lookupsExhausted && isDisplayable(info))
         {
-            const bool hasRoute = info.origin.code_icao.length() > 0 &&
-                                  info.destination.code_icao.length() > 0;
-            if (hasRoute)
-            {
-                Log.printf("FlightDataFetcher: nearest routed flight (%s) — stopping early\n",
-                           s.callsign.c_str());
-                break;
-            }
+            lookupsExhausted = true;
+            Log.printf("FlightDataFetcher: nearest displayable flight (%s) — "
+                       "no further lookups\n", s.callsign.c_str());
         }
     }
 
-    // Filter: discard flights without a complete route (general aviation, unidentified)
-    const size_t beforeFilter = outFlights.size();
-    outFlights.erase(
-        std::remove_if(outFlights.begin(), outFlights.end(),
-            [](const FlightInfo &f) {
-                return f.origin.code_icao.length() == 0 ||
-                       f.destination.code_icao.length() == 0;
-            }),
-        outFlights.end());
-    Log.printf("FlightDataFetcher: %u flights before filter, %u after\n",
-               (unsigned)beforeFilter, (unsigned)outFlights.size());
-
-    // Sort nearest first
+    // Sort nearest first, so the display's filtered view of this list is nearest
+    // first too and nearest-only can simply take the first entry.
     std::sort(outFlights.begin(), outFlights.end(),
         [](const FlightInfo &a, const FlightInfo &b) {
             return a.distance_km < b.distance_km;
         });
 
-    // Trim to nearest if configured
-    if (g_config.display_nearest_only && !outFlights.empty())
-        outFlights.resize(1);
+    // Nothing is discarded here any more — the radar scope plots all of it.
+    // What the cards and the radar detail column may describe is the display's
+    // business, via isDisplayable().
+    size_t airline = 0, military = 0, ga = 0, owned = 0, displayable = 0;
+    for (const FlightInfo &f : outFlights)
+    {
+        if      (f.category == FLIGHT_CATEGORY_MILITARY) ++military;
+        else if (f.category == FLIGHT_CATEGORY_GA)       ++ga;
+        else                                             ++airline;
+        if (f.owner.length()) ++owned;     // overlaps the categories: any can be private
+        if (isDisplayable(f)) ++displayable;
+    }
+    Log.printf("FlightDataFetcher: %u aircraft (%u airline, %u military, %u GA; "
+               "%u with a known owner), %u displayable\n", (unsigned)outFlights.size(),
+               (unsigned)airline, (unsigned)military, (unsigned)ga, (unsigned)owned,
+               (unsigned)displayable);
 
-    return outFlights.size();
+    return displayable;
 }

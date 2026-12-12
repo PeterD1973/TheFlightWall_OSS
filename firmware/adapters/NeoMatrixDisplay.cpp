@@ -9,6 +9,8 @@ Responsibilities:
 #include "adapters/NeoMatrixDisplay.h"
 #include "config/HardwareConfiguration.h"
 #include "config/RuntimeConfig.h"
+#include "core/FlightFilter.h"
+#include "core/NameFit.h"
 
 // ── Layout constants ─────────────────────────────────────────────────────────
 static constexpr int kOuterBorder = 1;
@@ -38,6 +40,50 @@ static constexpr int kReadOriginOffsetY = 33;  // Origin airport name (full widt
 static constexpr int kReadDestOffsetY   = 42;  // Dest airport name   (full width)
 static constexpr int kReadTelemOffsetY  = 51;  // Telemetry       (full width)
 
+// ── Radar view (DISPLAY_VIEW_RADAR) ──────────────────────────────────────────
+// A plan-position scope in the left square, selected-aircraft detail in the
+// right column.  Up is whatever screen_facing points at, the same convention
+// the direction arrow uses, so a blip's position on the panel corresponds to
+// where the aircraft actually is as you look at the wall.
+static constexpr int kRadarCx    = 31;
+static constexpr int kRadarCy    = 31;
+static constexpr int kRadarR     = 29;
+static constexpr int kRadarInfoX = 66;   // 10 chars of size-1 text to the edge
+
+// The scope itself is green whatever the configured text colour is — it reads
+// as a radar that way.  Rings are drawn at a third of this, which keeps them
+// legible without hiding a blip sitting on one.  The detail column beside the
+// scope still uses the user's text colour.
+// Leader-line length in pixels.  Fixed rather than scaled by speed: the scope
+// is only 29px in radius, so a speed-proportional leader would vary over about
+// three pixels and read as noise rather than as information.
+static constexpr int kRadarLeaderLen = 4;
+// Rightmost/bottommost pixel a leader may touch: inside the panel border, and
+// well clear of the detail column that starts at kRadarInfoX.
+static constexpr int kRadarScopeMax  = 62;
+
+static constexpr uint8_t kRadarGreenR = 0;
+static constexpr uint8_t kRadarGreenG = 255;
+static constexpr uint8_t kRadarGreenB = 0;
+
+// Blips are coloured by category: green for airline (the scope's own colour),
+// red for military, amber for GA.  White is reserved for the aircraft the
+// detail column is describing, so it is never also a category colour.
+static constexpr uint8_t kRadarMilR = 255, kRadarMilG = 0,   kRadarMilB = 0;
+static constexpr uint8_t kRadarGaR  = 255, kRadarGaG  = 150, kRadarGaB  = 0;
+// Private aircraft — any aircraft whose owner is known — are magenta, which is
+// well clear of red, amber and green at one pixel.
+static constexpr uint8_t kRadarPrivR = 255, kRadarPrivG = 0, kRadarPrivB = 255;
+
+// Identity group at the top, telemetry group at the bottom, with the gap
+// between them doing the separating.
+static constexpr int kRadarIdentY = 3;
+static constexpr int kRadarTypeY  = 12;
+static constexpr int kRadarRouteY = 21;
+static constexpr int kRadarDistY  = 36;
+static constexpr int kRadarAltY   = 45;
+static constexpr int kRadarSpdY   = 54;   // +8px of glyph ends at 62, inside the border
+
 static constexpr int kCharW1 = 6;
 static constexpr int kCharH1 = 8;
 static constexpr int kCharW2 = 12;
@@ -65,7 +111,8 @@ static const uint8_t kDirectionArrows[8][7] = {
 
 // Convert an absolute compass bearing (0–359°) to an 8-sector arrow index
 // (0=N … 7=NW) relative to the screen's facing direction from UserConfiguration.
-static uint8_t bearingToSector(float bearingDeg)
+// Compass bearing that the top of the screen points at.
+static float screenFacingDeg()
 {
     static const struct { const char *name; float deg; } kFacings[] = {
         {"N",0},{"NNE",22.5f},{"NE",45},{"ENE",67.5f},
@@ -73,14 +120,22 @@ static uint8_t bearingToSector(float bearingDeg)
         {"S",180},{"SSW",202.5f},{"SW",225},{"WSW",247.5f},
         {"W",270},{"WNW",292.5f},{"NW",315},{"NNW",337.5f},
     };
-    float facingDeg = 0.0f;
     for (const auto &f : kFacings)
         if (strcmp(g_config.screen_facing, f.name) == 0)
-            { facingDeg = f.deg; break; }
+            return f.deg;
+    return 0.0f;
+}
 
-    // Relative bearing: 0° = towards what the top of the screen faces
-    float rel = fmodf(bearingDeg - facingDeg + 360.0f, 360.0f);
-    return (uint8_t)((int)((rel + 22.5f) / 45.0f) % 8);
+// Bearing relative to the top of the screen: 0° = straight up the panel.
+// Shared by the direction arrow and the radar scope so the two always agree.
+static float relativeBearing(float bearingDeg)
+{
+    return fmodf(bearingDeg - screenFacingDeg() + 360.0f, 360.0f);
+}
+
+static uint8_t bearingToSector(float bearingDeg)
+{
+    return (uint8_t)((int)((relativeBearing(bearingDeg) + 22.5f) / 45.0f) % 8);
 }
 
 // ── Airplane fallback icon ────────────────────────────────────────────────────
@@ -129,6 +184,84 @@ static uint8_t effectiveBrightness()
 static bool readableView()
 {
     return g_config.display_view == DISPLAY_VIEW_READABLE;
+}
+
+static bool radarView()
+{
+    return g_config.display_view == DISPLAY_VIEW_RADAR;
+}
+
+// Altitude in feet with a thousands separator: "36,100ft".
+static String formatAltitudeFt(double altitudeFt)
+{
+    const int ft = (int)round(altitudeFt);
+    String s;
+    if (ft >= 1000)
+    {
+        const int rem = ft % 1000;
+        s += String(ft / 1000) + ",";
+        if (rem < 100) s += "0";
+        if (rem < 10)  s += "0";
+        s += String(rem);
+    }
+    else
+    {
+        s += String(ft);
+    }
+    return s + "ft";
+}
+
+// Short route, "LHR-JFK": IATA where known, ICAO otherwise.  Shared with the
+// detailed card view so the two cannot drift apart.
+static String formatRouteShort(const FlightInfo &f)
+{
+    const String orig = f.origin.code_iata.length()
+                      ? f.origin.code_iata      : f.origin.code_icao;
+    const String dest = f.destination.code_iata.length()
+                      ? f.destination.code_iata : f.destination.code_icao;
+    // Military and GA traffic has no route; an empty string lets callers show
+    // something more useful than a bare "-".
+    if (orig.length() == 0 && dest.length() == 0)
+        return String();
+    return orig + "-" + dest;
+}
+
+// "MIL" / "PVT" / "GA" for traffic that has no route to show, empty for airline.
+// Military wins over private: an official's government aircraft can be both,
+// and "MIL" says more about it than who it is registered to.
+static String categoryLabel(const FlightInfo &f)
+{
+    if (f.category == FLIGHT_CATEGORY_MILITARY) return String("MIL");
+    if (f.owner.length())                       return String("PVT");
+    if (f.category == FLIGHT_CATEGORY_GA)       return String("GA");
+    return String();
+}
+
+// An owner's name shortened to fit maxChars where that can be done safely
+// ("Taylor Swift" -> "T. Swift"); otherwise returned unchanged, for the caller to
+// truncate.  See core/NameFit.h for why only two-word names are abbreviated.
+static String fitOwner(const String &owner, int maxChars)
+{
+    char out[40];
+    if (maxChars > 0 && abbreviateName(owner.c_str(), (size_t)maxChars, out, sizeof(out)))
+        return String(out);
+    return owner;
+}
+
+// The route where there is one, otherwise the category — so a card for
+// military or GA traffic says what it is where the route would have been,
+// rather than leaving a blank.
+static String routeOrCategory(const FlightInfo &f)
+{
+    const String route = formatRouteShort(f);
+    return route.length() ? route : categoryLabel(f);
+}
+
+// Distance in miles: the search radius is configured in kilometres, but every
+// view shows the distance to the aircraft in miles, so they all share this.
+static String formatDistanceMi(double distanceKm)
+{
+    return String((int)round(distanceKm * 0.621371f)) + "mi";
 }
 
 // Pick the aircraft type label that reads best in maxChars.  The full name
@@ -352,22 +485,7 @@ String NeoMatrixDisplay::buildTelemetryLine1(const FlightInfo &f, bool compact)
     // giving a 14-char worst case ("42,000ft 900kt") that fits in 84px.
     String s;
     if (!isnan(f.baro_altitude))
-    {
-        int ft = (int)round(f.baro_altitude);
-        if (ft >= 1000)
-        {
-            int rem = ft % 1000;
-            s += String(ft / 1000) + ",";
-            if (rem < 100) s += "0";
-            if (rem < 10)  s += "0";
-            s += String(rem);
-        }
-        else
-        {
-            s += String(ft);
-        }
-        s += "ft";
-    }
+        s += formatAltitudeFt(f.baro_altitude);
     if (!isnan(f.velocity))
     {
         if (s.length()) s += compact ? " " : "  ";
@@ -403,7 +521,13 @@ void NeoMatrixDisplay::drawFlightText(int16_t x, int16_t y, int maxW,
 {
     // Line 1: Flight number (when logo is present and config says so), else airline name
     String line1;
-    if (g_config.show_flight_number_with_logo && !f.airline_logo_rgb565.empty())
+    if (f.owner.length())
+    {
+        // Private aircraft: the owner takes the airline's place, ahead of the
+        // flight-number option — the owner is the point of knowing it is private.
+        line1 = fitOwner(f.owner, maxW / kCharW1);
+    }
+    else if (g_config.show_flight_number_with_logo && !f.airline_logo_rgb565.empty())
     {
         // Logo is taking the left column — use that space freed on line 1 for the
         // flight number.  Prefer IATA ident (e.g. "U2 73CA"), fall back to callsign.
@@ -415,12 +539,15 @@ void NeoMatrixDisplay::drawFlightText(int16_t x, int16_t y, int maxW,
               : (f.operator_iata.length()            ? f.operator_iata
               : (f.operator_icao.length()            ? f.operator_icao : f.operator_code));
     }
+    // Military and GA traffic has no airline; the callsign takes that slot
+    // rather than leaving it blank.
+    if (line1.length() == 0)
+        line1 = f.ident;
     drawTextLineFit(x, y + kLine1OffsetY, line1, maxW, color, 1);
 
-    // Line 2: Route IATA/ICAO — size-2 when it fits, size-1 otherwise
-    String orig = f.origin.code_iata.length()      ? f.origin.code_iata      : f.origin.code_icao;
-    String dest = f.destination.code_iata.length() ? f.destination.code_iata : f.destination.code_icao;
-    drawTextLineFit(x, y + kLine2OffsetY, orig + "-" + dest, maxW, color, 2);
+    // Line 2: Route IATA/ICAO — size-2 when it fits, size-1 otherwise.  For
+    // traffic with no route this carries the category instead ("MIL", "GA").
+    drawTextLineFit(x, y + kLine2OffsetY, routeOrCategory(f), maxW, color, 2);
 
     // Lines 3 / 3b: aircraft type and registration.
     // Each can be individually disabled via config.  When one is disabled the
@@ -473,7 +600,8 @@ void NeoMatrixDisplay::drawFlightTextReadable(int16_t x, int16_t y, int maxW,
 {
     const int maxChars = maxW / kCharW1;
 
-    const String airline = f.airline_display_name_full.length() ? f.airline_display_name_full
+    const String airline = f.owner.length()                     ? fitOwner(f.owner, maxChars)
+                         : f.airline_display_name_full.length() ? f.airline_display_name_full
                          : f.operator_iata.length()             ? f.operator_iata
                          : f.operator_icao.length()             ? f.operator_icao
                          :                                        f.operator_code;
@@ -508,6 +636,16 @@ void NeoMatrixDisplay::drawRouteNames(int16_t textY, const FlightInfo &f, uint16
     const String origin = label(f.origin);
     const String dest   = label(f.destination);
 
+    // No airports at all: military or GA traffic.  Say so, rather than leaving
+    // the two full-width rows empty.
+    if (origin.length() == 0 && dest.length() == 0)
+    {
+        const String cat = categoryLabel(f);
+        if (cat.length())
+            drawTextLine(kInset, textY + kReadOriginOffsetY, cat, color, 1);
+        return;
+    }
+
     if (origin.length())
         drawTextLine(x, textY + kReadOriginOffsetY, truncate(origin, maxChars), color, 1);
 
@@ -541,7 +679,7 @@ void NeoMatrixDisplay::drawTelemetryLines(int16_t textY, const FlightInfo &f)
 
     String distStr;
     if (!isnan(f.distance_km))
-        distStr = String((int)round(f.distance_km * 0.621371f)) + "mi";
+        distStr = formatDistanceMi(f.distance_km);
     const int distW = (int)distStr.length() * kCharW1;
 
     if (!tl.hasSecondRow)
@@ -620,6 +758,169 @@ void NeoMatrixDisplay::updateTelemetryLines(const FlightInfo &f)
     drawTelemetryLines(textY, f);
 }
 
+// ── Radar view ───────────────────────────────────────────────────────────────
+
+void NeoMatrixDisplay::drawRadarScope(uint16_t ringColor)
+{
+    _matrix->drawCircle(kRadarCx, kRadarCy, kRadarR,           ringColor);
+    _matrix->drawCircle(kRadarCx, kRadarCy, (kRadarR * 2) / 3, ringColor);
+    _matrix->drawCircle(kRadarCx, kRadarCy,  kRadarR      / 3, ringColor);
+
+    // Cross-hairs, broken either side of the middle so the origin pixel stays
+    // distinguishable from the lines crossing it.
+    for (int d = 4; d <= kRadarR; ++d)
+    {
+        _matrix->drawPixel(kRadarCx + d, kRadarCy, ringColor);
+        _matrix->drawPixel(kRadarCx - d, kRadarCy, ringColor);
+        _matrix->drawPixel(kRadarCx, kRadarCy + d, ringColor);
+        _matrix->drawPixel(kRadarCx, kRadarCy - d, ringColor);
+    }
+}
+
+void NeoMatrixDisplay::drawRadarLeader(int16_t x, int16_t y,
+                                       float headingDeg, uint16_t color)
+{
+    // Heading is rotated into screen space the same way bearings are, so the
+    // leader points where the aircraft is actually going as you face the wall.
+    const float ang = relativeBearing(headingDeg) * (float)M_PI / 180.0f;
+    const float dx  =  sinf(ang);
+    const float dy  = -cosf(ang);
+
+    for (int i = 1; i <= kRadarLeaderLen; ++i)
+    {
+        const int16_t px = (int16_t)lroundf((float)x + dx * (float)i);
+        const int16_t py = (int16_t)lroundf((float)y + dy * (float)i);
+
+        // Bounded by the scope's own square rather than its rim.  Clipping at
+        // the rim instead would leave an aircraft at the edge of range with no
+        // leader at all — and since anything beyond the radius is pinned to the
+        // rim, those are the ones whose direction matters most.  A leader may
+        // therefore overshoot the outer ring by a few pixels, which reads as a
+        // track leaving the scope; it still cannot reach the detail column.
+        if (px < 1 || px > kRadarScopeMax || py < 1 || py > kRadarScopeMax)
+            break;
+
+        _matrix->drawPixel(px, py, color);
+    }
+}
+
+void NeoMatrixDisplay::drawRadarBlips(const std::vector<FlightInfo> &flights,
+                                      const FlightInfo *selected,
+                                      const RadarPalette &palette)
+{
+    const float range = (g_config.radius_km > 0.0) ? (float)g_config.radius_km : 1.0f;
+
+    for (const FlightInfo &f : flights)
+    {
+        if (isnan(f.distance_km) || isnan(f.bearing_deg))
+            continue;
+
+        // Anything beyond the configured radius is pinned to the rim rather
+        // than dropped.  A fetcher can return an aircraft a little outside the
+        // search circle, and quietly losing it off the scope would read as a
+        // bug rather than as the edge of range.
+        float rel = (float)f.distance_km / range;
+        if (rel > 1.0f) rel = 1.0f;
+
+        const float   ang = relativeBearing((float)f.bearing_deg) * (float)M_PI / 180.0f;
+        const float   rr  = rel * (float)kRadarR;
+        const int16_t x   = (int16_t)lroundf((float)kRadarCx + rr * sinf(ang));
+        const int16_t y   = (int16_t)lroundf((float)kRadarCy - rr * cosf(ang));
+
+        // Category sets the colour; white overrides it for the aircraft the
+        // detail column is describing, so that one is always the one to find.
+        // Military keeps red even with a known owner (an official's government
+        // aircraft can be both); otherwise a known owner makes it private.
+        uint16_t c;
+        if (&f == selected)                              c = palette.selected;
+        else if (f.category == FLIGHT_CATEGORY_MILITARY) c = palette.military;
+        else if (f.owner.length())                       c = palette.priv;
+        else if (f.category == FLIGHT_CATEGORY_GA)       c = palette.ga;
+        else                                             c = palette.airline;
+        _matrix->drawPixel(x, y, c);
+
+        if (!isnan(f.heading))
+            drawRadarLeader(x, y, (float)f.heading, c);
+    }
+}
+
+void NeoMatrixDisplay::drawRadarInfo(const FlightInfo *selected, uint16_t color)
+{
+    char buf[16];
+
+    if (selected != nullptr)
+    {
+        // Top line: the flight's callsign — or, for a private aircraft, its owner in
+        // place of it.  The owner is what identifies a private jet, and the column
+        // has no airline row for it to go in, so it takes the flight number's place.
+        const String top = selected->owner.length()
+                         ? fitOwner(selected->owner, 10)
+                         : selected->ident;
+        drawTextLine(kRadarInfoX, kRadarIdentY, truncate(top, 10), color);
+
+        const String type = selected->aircraft_code.length()
+                          ? selected->aircraft_code
+                          : selected->operator_icao;
+        drawTextLine(kRadarInfoX, kRadarTypeY, truncate(type, 10), color);
+
+        // Route completes the identity group: the route where there is one,
+        // otherwise the category (MIL / PVT / GA).  Skipped when there is neither,
+        // rather than drawing a bare separator.
+        const String route = routeOrCategory(*selected);
+        if (route.length() > 0)
+            drawTextLine(kRadarInfoX, kRadarRouteY, truncate(route, 10), color);
+
+        // Miles and a comma-separated altitude, the same as the card views.
+        if (!isnan(selected->distance_km))
+            drawTextLine(kRadarInfoX, kRadarDistY,
+                         formatDistanceMi(selected->distance_km), color);
+
+        if (!isnan(selected->baro_altitude))
+            drawTextLine(kRadarInfoX, kRadarAltY,
+                         formatAltitudeFt(selected->baro_altitude), color);
+        if (!isnan(selected->velocity))
+        {
+            snprintf(buf, sizeof(buf), "%ldkt", lround(selected->velocity));
+            drawTextLine(kRadarInfoX, kRadarSpdY, String(buf), color);
+        }
+    }
+}
+
+void NeoMatrixDisplay::displayRadar(const std::vector<FlightInfo> &flights,
+                                    const FlightInfo *selected)
+{
+    const uint16_t color = panelColor(g_config.text_color_r,
+                                      g_config.text_color_g,
+                                      g_config.text_color_b);
+    const uint16_t white = panelColor(255, 255, 255);
+    const uint16_t green = panelColor(kRadarGreenR, kRadarGreenG, kRadarGreenB);
+
+    RadarPalette palette;
+    palette.airline  = green;
+    palette.military = panelColor(kRadarMilR, kRadarMilG, kRadarMilB);
+    palette.ga       = panelColor(kRadarGaR,  kRadarGaG,  kRadarGaB);
+    palette.priv     = panelColor(kRadarPrivR, kRadarPrivG, kRadarPrivB);
+    palette.selected = white;
+    // Rings sit behind the blips, so they are drawn at a third intensity:
+    // bright enough to read the ranges off, dim enough not to hide an
+    // aircraft sitting on one.
+    const uint16_t ring  = panelColor(kRadarGreenR / 3,
+                                      kRadarGreenG / 3,
+                                      kRadarGreenB / 3);
+
+    _matrix->fillScreen(0);
+    if (g_config.display_border)
+        drawOuterBorder(white);
+
+    drawRadarScope(ring);
+    _matrix->drawPixel(kRadarCx, kRadarCy, white);   // you are here
+
+    // `selected` is chosen by displayFlights() from the filtered list; the
+    // scope itself plots every aircraft regardless.
+    drawRadarBlips(flights, selected, palette);
+    drawRadarInfo(selected, color);
+}
+
 void NeoMatrixDisplay::displaySingleFlightCard(const FlightInfo &f)
 {
     const uint16_t color = panelColor(g_config.text_color_r,
@@ -691,61 +992,82 @@ void NeoMatrixDisplay::displayFlights(const std::vector<FlightInfo> &flights)
         _needsTelemetryUpdate = false;
     }
 
-    if (!flights.empty())
+    // Which aircraft the cards and the radar detail column may describe, as
+    // indices into `flights`.  The radar scope plots the whole list regardless;
+    // this only narrows what is talked about.  `flights` arrives sorted nearest
+    // first and filtering preserves that, so nearest-only is the first entry.
+    const uint8_t filterKey = (uint8_t)((g_config.show_military         ? 1 : 0) |
+                                        (g_config.show_ga               ? 2 : 0) |
+                                        (g_config.display_nearest_only  ? 4 : 0));
+    if (filterKey != _lastFilterKey)
+    {
+        // A setting changed in the web UI: redraw now, not at the next advance.
+        _lastFilterKey        = filterKey;
+        _needsFullRedraw      = true;
+        _needsTelemetryUpdate = false;
+    }
+
+    _shown.clear();
+    for (size_t i = 0; i < flights.size(); ++i)
+        if (isDisplayable(flights[i]))
+            _shown.push_back(i);
+    if (g_config.display_nearest_only && _shown.size() > 1)
+        _shown.resize(1);
+
+    if (!_shown.empty())
     {
         const unsigned long now        = millis();
         const unsigned long intervalMs = g_config.display_cycle_seconds * 1000UL;
 
         // Advance to the next flight when the cycle timer expires.
-        // This triggers a full card redraw, not just a telemetry refresh.
-        if (flights.size() > 1 && now - _lastCycleMs >= intervalMs)
+        // This triggers a full redraw, not just a telemetry refresh.
+        if (_shown.size() > 1 && now - _lastCycleMs >= intervalMs)
         {
             _lastCycleMs        = now;
-            _currentFlightIndex = (_currentFlightIndex + 1) % flights.size();
+            _currentFlightIndex = (_currentFlightIndex + 1) % _shown.size();
             _needsFullRedraw    = true;
             _needsTelemetryUpdate = false;
         }
-        else if (flights.size() == 1)
+        else if (_shown.size() == 1)
         {
             _currentFlightIndex = 0;
         }
 
-        // Guard against the flight list shrinking while an index is live
-        if (_currentFlightIndex >= flights.size())
+        // Guard against the list shrinking while an index is live
+        if (_currentFlightIndex >= _shown.size())
         {
             _currentFlightIndex = 0;
             _needsFullRedraw    = true;
             _needsTelemetryUpdate = false;
-        }
-
-        const FlightInfo &f = flights[_currentFlightIndex];
-
-        // If the flight identity at the current slot changed (e.g. a plane
-        // left range and a new one took its position), upgrade to a full redraw
-        // so the logo and route block reflects the new aircraft.
-        if (_needsTelemetryUpdate && f.ident != _renderedCallsign)
-        {
-            _needsFullRedraw    = true;
-            _needsTelemetryUpdate = false;
-        }
-
-        if (_needsFullRedraw)
-        {
-            _needsFullRedraw    = false;
-            _needsTelemetryUpdate = false;
-            _renderedCallsign   = f.ident;
-            _matrix->fillScreen(0);
-            displaySingleFlightCard(f);
-        }
-        else if (_needsTelemetryUpdate)
-        {
-            // New data arrived but the same flight card is showing — update
-            // only the two telemetry lines without touching the rest of the card.
-            _needsTelemetryUpdate = false;
-            updateTelemetryLines(f);
         }
     }
-    else
+
+    const FlightInfo *current = nullptr;
+    _currentSourceIndex = kNoFlight;
+    if (!_shown.empty())
+    {
+        _currentSourceIndex = _shown[_currentFlightIndex];
+        current = &flights[_currentSourceIndex];
+    }
+
+    // The radar shows every aircraft at once, so new data moves blips all over
+    // the scope — there is no two-line telemetry repaint to make, and both
+    // triggers mean the same thing: draw it again.  It also draws when there is
+    // nothing to describe, since an empty or all-filtered scope still answers
+    // "is anything up there?".
+    if (radarView())
+    {
+        if (_needsFullRedraw || _needsTelemetryUpdate)
+        {
+            _needsFullRedraw      = false;
+            _needsTelemetryUpdate = false;
+            _renderedCallsign     = current ? current->ident : String();
+            displayRadar(flights, current);
+        }
+        return;
+    }
+
+    if (current == nullptr)
     {
         if (_needsFullRedraw || _needsTelemetryUpdate)
         {
@@ -754,6 +1076,34 @@ void NeoMatrixDisplay::displayFlights(const std::vector<FlightInfo> &flights)
             _renderedCallsign   = "";
             displayLoadingScreen();
         }
+        return;
+    }
+
+    const FlightInfo &f = *current;
+
+    // If the flight identity at the current slot changed (e.g. a plane
+    // left range and a new one took its position), upgrade to a full redraw
+    // so the logo and route block reflects the new aircraft.
+    if (_needsTelemetryUpdate && f.ident != _renderedCallsign)
+    {
+        _needsFullRedraw    = true;
+        _needsTelemetryUpdate = false;
+    }
+
+    if (_needsFullRedraw)
+    {
+        _needsFullRedraw    = false;
+        _needsTelemetryUpdate = false;
+        _renderedCallsign   = f.ident;
+        _matrix->fillScreen(0);
+        displaySingleFlightCard(f);
+    }
+    else if (_needsTelemetryUpdate)
+    {
+        // New data arrived but the same flight card is showing — update
+        // only the two telemetry lines without touching the rest of the card.
+        _needsTelemetryUpdate = false;
+        updateTelemetryLines(f);
     }
 }
 

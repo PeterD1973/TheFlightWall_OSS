@@ -7,6 +7,7 @@ WebServer library to avoid framework include-path issues.
 #include "utils/TelnetLogger.h"
 #include "utils/WifiProvisioner.h"
 #include "config/RuntimeConfig.h"
+#include "core/NameFit.h"
 #include <ArduinoJson.h>
 #include <WiFi.h>
 #include <vector>
@@ -220,6 +221,8 @@ void WebConfig::handleGetConfig(WiFiClient &c)
     doc["text_color_g"]                  = g_config.text_color_g;
     doc["text_color_b"]                  = g_config.text_color_b;
     doc["display_nearest_only"]          = g_config.display_nearest_only;
+    doc["show_military"]                 = g_config.show_military;
+    doc["show_ga"]                       = g_config.show_ga;
     doc["display_border"]                = g_config.display_border;
     doc["show_flight_number_with_logo"]  = g_config.show_flight_number_with_logo;
     doc["show_aircraft_type"]            = g_config.show_aircraft_type;
@@ -281,6 +284,7 @@ void WebConfig::handlePostConfig(WiFiClient &c, const Req &r)
     {
         const int v = doc["display_view"] | (int)g_config.display_view;
         g_config.display_view = (v == DISPLAY_VIEW_READABLE) ? DISPLAY_VIEW_READABLE
+                              : (v == DISPLAY_VIEW_RADAR)    ? DISPLAY_VIEW_RADAR
                                                              : DISPLAY_VIEW_DETAILED;
     }
     g_config.display_brightness = (uint8_t)(doc["display_brightness"] | (int)g_config.display_brightness);
@@ -289,6 +293,8 @@ void WebConfig::handlePostConfig(WiFiClient &c, const Req &r)
     g_config.text_color_b       = (uint8_t)(doc["text_color_b"]       | (int)g_config.text_color_b);
 
     g_config.display_nearest_only         = doc["display_nearest_only"]         | g_config.display_nearest_only;
+    g_config.show_military                = doc["show_military"]                | g_config.show_military;
+    g_config.show_ga                      = doc["show_ga"]                      | g_config.show_ga;
     g_config.display_border               = doc["display_border"]               | g_config.display_border;
     g_config.show_flight_number_with_logo = doc["show_flight_number_with_logo"] | g_config.show_flight_number_with_logo;
     g_config.show_aircraft_type           = doc["show_aircraft_type"]           | g_config.show_aircraft_type;
@@ -409,7 +415,13 @@ void WebConfig::handleGetDisplay(WiFiClient &c)
         doc["ident_iata"] = f.ident_iata.length() ? f.ident_iata : ident;
 
         // Airline name: prefer full display name, then IATA/ICAO operator codes
-        doc["airline_name"] = f.airline_display_name_full.length() ? f.airline_display_name_full
+        // Private aircraft show their owner in the airline slot, as the panel does,
+        // shortened the same way where it will not fit the 15-character text column.
+        char ownerFit[40] = "";
+        const bool ownerAbbrev = f.owner.length() > 0 &&
+                                 abbreviateName(f.owner.c_str(), 15, ownerFit, sizeof(ownerFit));
+        doc["airline_name"] = f.owner.length()                     ? (ownerAbbrev ? String(ownerFit) : f.owner)
+                            : f.airline_display_name_full.length() ? f.airline_display_name_full
                             : f.operator_iata.length()             ? f.operator_iata
                             : f.operator_icao.length()             ? f.operator_icao
                             : f.operator_code;
@@ -435,6 +447,11 @@ void WebConfig::handleGetDisplay(WiFiClient &c)
                                  : (f.aircraft_display_name_short.length()
                                         ? f.aircraft_display_name_short : f.aircraft_code);
         doc["registration"]  = f.registration;
+        // "MIL" / "GA" for traffic with no route, so the preview shows what the
+        // panel shows in that slot.  Empty for airline traffic.
+        doc["category"] = (f.category == FLIGHT_CATEGORY_MILITARY) ? "MIL"
+                        : f.owner.length()                         ? "PVT"
+                        : (f.category == FLIGHT_CATEGORY_GA)       ? "GA" : "";
 
         // Telemetry — FlightInfo stores display-ready units (ft, kt, deg, fpm).
         // Ground speed goes out in knots, matching what buildTelemetryLine1()
@@ -572,6 +589,8 @@ const char kHtmlPage[] =
 "Detailed &mdash; airport codes, ICAO type, registration</label>"
 "<label class=\"ck\"><input type=\"radio\" name=\"display_view\" value=\"1\" id=\"display_view_1\">"
 "Readable &mdash; airline, aircraft and airport names</label>"
+"<label class=\"ck\"><input type=\"radio\" name=\"display_view\" value=\"2\" id=\"display_view_2\">"
+"Radar &mdash; every aircraft in range, plotted on a scope</label>"
 "</div>"
 "<div class=\"r2\">"
 "<div class=\"f\"><label>Brightness (0-255)</label><input type=\"number\" min=\"0\" max=\"255\" id=\"display_brightness\"></div>"
@@ -590,6 +609,8 @@ const char kHtmlPage[] =
 "<input type=\"number\" min=\"0\" max=\"255\" id=\"text_color_b\" placeholder=\"B\">"
 "</div></div>"
 "<label class=\"ck\"><input type=\"checkbox\" id=\"display_nearest_only\">Nearest flight only</label>"
+"<label class=\"ck\"><input type=\"checkbox\" id=\"show_military\">Show military aircraft <small>(cards and radar detail)</small></label>"
+"<label class=\"ck\"><input type=\"checkbox\" id=\"show_ga\">Show GA / private aircraft <small>(cards and radar detail)</small></label>"
 "<label class=\"ck\"><input type=\"checkbox\" id=\"display_border\">Show border</label>"
 "<label class=\"ck\"><input type=\"checkbox\" id=\"show_flight_number_with_logo\">Flight number with logo</label>"
 "<label class=\"ck\"><input type=\"checkbox\" id=\"show_aircraft_type\">Show aircraft type</label>"
@@ -641,6 +662,7 @@ const char kHtmlPage[] =
 "<button class=\"btn\" onclick=\"reboot()\">Restart ESP32</button>"
 "<span id=\"st\"></span>"
 "</div>"
+"<p><small>Aircraft owner data &copy; <a href=\"https://www.celebplanes.com\" target=\"_blank\" rel=\"noopener\">celebplanes.com</a></small></p>"
 "</div>"
 "<div class=\"pane log\">"
 "<h2>Display Preview</h2>"
@@ -684,7 +706,7 @@ const char kHtmlPage[] =
 "'fetch_interval_seconds','local_fetch_interval_seconds','display_cycle_seconds',"
 "'aeroapi_cache_ttl_seconds','aeroapi_fail_cache_ttl_seconds',"
 "'night_brightness','panel_color_order'].forEach(function(k){d[k]=parseInt(document.getElementById(k).value);});"
-"['display_nearest_only','display_border','show_flight_number_with_logo',"
+"['display_nearest_only','show_military','show_ga','display_border','show_flight_number_with_logo',"
 "'show_aircraft_type','show_aircraft_registration','swap_aircraft_type_reg',"
 "'display_flip','night_mode_enabled','opensky_priority'].forEach(function(k){d[k]=document.getElementById(k).checked;});"
 "d.screen_facing=document.getElementById('screen_facing').value;"
@@ -821,6 +843,10 @@ const char kHtmlPage[] =
 "  var kI=2,tX=35,tY=3,tW=91,rE=126;"
 "  var vSel=document.querySelector('input[name=display_view]:checked');"
 "  var rdbl=vSel&&vSel.value==='1';"
+// The preview mirrors the card layouts pixel for pixel, but /api/display sends
+// only the current card — it has no list to plot — so the radar says so rather
+// than showing a card the panel is not displaying.
+"  if(vSel&&vSel.value==='2'){el.innerHTML='<span style=\"color:#8b949e\">Radar view \\u2014 shown on the panel; no preview here.</span>';return;}"
 "  var cr=parseInt(document.getElementById('text_color_r').value)||255;"
 "  var cg=parseInt(document.getElementById('text_color_g').value)||255;"
 "  var cb=parseInt(document.getElementById('text_color_b').value)||255;"
@@ -862,6 +888,7 @@ const char kHtmlPage[] =
 "    ds(tX,tY+21,tr(acft(d,rC),rC),1);"
 // Airport rows: indented past a 7px arrow drawn on the destination row only
 "    var aX=kI+7+2,aC=Math.floor((128-kI-aX)/6);"
+"    if(!(d.origin_name||d.origin||d.dest_name||d.dest)){ds(kI,tY+33,d.category||'',1);}"
 "    ds(aX,tY+33,tr(d.origin_name||d.origin||'',aC),1);"
 "    if(d.dest_name||d.dest){da(kI,tY+42,2);ds(aX,tY+42,tr(d.dest_name||d.dest||'',aC),1);}"
 // Single telemetry row: altitude/speed left, arrow + distance sharing the right
@@ -878,9 +905,9 @@ const char kHtmlPage[] =
 "  }"
 // Line 1: airline name or flight ident
 "  var fnl=document.getElementById('show_flight_number_with_logo').checked;"
-"  df(tX,tY,(fnl&&d.has_logo)?(d.ident_iata||d.ident||''):(d.airline_name||''),tW,1);"
+"  df(tX,tY,(fnl&&d.has_logo)?(d.ident_iata||d.ident||''):(d.airline_name||d.ident||''),tW,1);"
 // Line 2: route (size-2 if fits)
-"  df(tX,tY+9,(d.origin||'')+'-'+(d.dest||''),tW,2);"
+"  df(tX,tY+9,(d.origin||d.dest)?(d.origin||'')+'-'+(d.dest||''):(d.category||''),tW,2);"
 // Lines 3/3b: aircraft type and registration
 "  var sT=document.getElementById('show_aircraft_type').checked;"
 "  var sR=document.getElementById('show_aircraft_registration').checked;"
