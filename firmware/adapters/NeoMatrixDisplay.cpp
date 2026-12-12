@@ -170,6 +170,33 @@ static bool radarView()
     return g_config.display_view == DISPLAY_VIEW_RADAR;
 }
 
+// Altitude in feet with a thousands separator: "36,100ft".
+static String formatAltitudeFt(double altitudeFt)
+{
+    const int ft = (int)round(altitudeFt);
+    String s;
+    if (ft >= 1000)
+    {
+        const int rem = ft % 1000;
+        s += String(ft / 1000) + ",";
+        if (rem < 100) s += "0";
+        if (rem < 10)  s += "0";
+        s += String(rem);
+    }
+    else
+    {
+        s += String(ft);
+    }
+    return s + "ft";
+}
+
+// Distance in miles: the search radius is configured in kilometres, but every
+// view shows the distance to the aircraft in miles, so they all share this.
+static String formatDistanceMi(double distanceKm)
+{
+    return String((int)round(distanceKm * 0.621371f)) + "mi";
+}
+
 // Pick the aircraft type label that reads best in maxChars.  The full name
 // ("Airbus A320neo") wins when it fits; otherwise the short one ("A320neo"),
 // which says more than a clipped "Airbus A32..." does.  Both views use this.
@@ -391,22 +418,7 @@ String NeoMatrixDisplay::buildTelemetryLine1(const FlightInfo &f, bool compact)
     // giving a 14-char worst case ("42,000ft 900kt") that fits in 84px.
     String s;
     if (!isnan(f.baro_altitude))
-    {
-        int ft = (int)round(f.baro_altitude);
-        if (ft >= 1000)
-        {
-            int rem = ft % 1000;
-            s += String(ft / 1000) + ",";
-            if (rem < 100) s += "0";
-            if (rem < 10)  s += "0";
-            s += String(rem);
-        }
-        else
-        {
-            s += String(ft);
-        }
-        s += "ft";
-    }
+        s += formatAltitudeFt(f.baro_altitude);
     if (!isnan(f.velocity))
     {
         if (s.length()) s += compact ? " " : "  ";
@@ -580,7 +592,7 @@ void NeoMatrixDisplay::drawTelemetryLines(int16_t textY, const FlightInfo &f)
 
     String distStr;
     if (!isnan(f.distance_km))
-        distStr = String((int)round(f.distance_km * 0.621371f)) + "mi";
+        distStr = formatDistanceMi(f.distance_km);
     const int distW = (int)distStr.length() * kCharW1;
 
     if (!tl.hasSecondRow)
@@ -731,16 +743,14 @@ void NeoMatrixDisplay::drawRadarInfo(const std::vector<FlightInfo> &flights,
                           : selected->operator_icao;
         drawTextLine(kRadarInfoX, kRadarTypeY, truncate(type, 10), color);
 
+        // Miles and a comma-separated altitude, the same as the card views.
         if (!isnan(selected->distance_km))
-        {
-            snprintf(buf, sizeof(buf), "%.1fkm", selected->distance_km);
-            drawTextLine(kRadarInfoX, kRadarDistY, String(buf), color);
-        }
+            drawTextLine(kRadarInfoX, kRadarDistY,
+                         formatDistanceMi(selected->distance_km), color);
+
         if (!isnan(selected->baro_altitude))
-        {
-            snprintf(buf, sizeof(buf), "%ldft", lround(selected->baro_altitude));
-            drawTextLine(kRadarInfoX, kRadarAltY, String(buf), color);
-        }
+            drawTextLine(kRadarInfoX, kRadarAltY,
+                         formatAltitudeFt(selected->baro_altitude), color);
         if (!isnan(selected->velocity))
         {
             snprintf(buf, sizeof(buf), "%ldkt", lround(selected->velocity));
