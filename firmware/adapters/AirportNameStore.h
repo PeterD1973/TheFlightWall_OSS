@@ -9,9 +9,9 @@ fixed-width records sorted by ICAO code, binary searched in place:
     record:  char icao[4] (no terminator) | char name[name_len] (NUL-padded)
 
 The table lives in the filesystem rather than PROGMEM for two reasons: at ~93 KB
-it does not fit the 1.25 MB app partition alongside the firmware, and keeping
-static data out of the binary leaves OTA viable — both app slots must hold the
-firmware, so every byte in the binary is spent twice.
+it would crowd out the app partition, and keeping static data out of the binary
+leaves OTA viable — both app slots must hold the firmware, so every byte in the
+binary is spent twice.  See firmware/partitions.csv for the sizes.
 
 Only scheduled-service airports are included (FlightDataFetcher discards
 non-commercial callsigns, so nothing else can reach the display).  A miss is

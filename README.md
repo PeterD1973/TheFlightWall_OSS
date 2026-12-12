@@ -91,13 +91,35 @@ python tools/gen_airport_names.py
 
 Names are shortened at generation time to fit a 20-character display line: uninformative words ("International", "Airport") are stripped, non-ASCII characters are folded (the panel font only has glyphs 32–127), and anything still too long falls back to the municipality — so `KATL` shows "Atlanta" rather than a truncated "Hartsfield Jackson". Use `--dump` to review the whole table as text.
 
-The table lives in the filesystem rather than the firmware binary deliberately: at ~93 KB it would not fit the 1.25 MB app partition, and keeping static data out of the binary leaves room for over-the-air updates later, where both app slots must hold the firmware.
+The table lives in the filesystem rather than the firmware binary deliberately: at ~93 KB it would crowd out the app partition, and keeping static data out of the binary leaves room for over-the-air updates later, where both app slots must hold the firmware — so every byte in the binary is spent twice. See [Flash layout](#flash-layout) for the partition sizes.
 
-Both the logos and the airport table are uploaded to the device together:
+### Airport IATA codes
+
+The OpenSky flights endpoint returns ICAO airport codes, but the display prefers the shorter IATA codes. The mapping is a second LittleFS table at `firmware/data/iata.bin` — 7,997 airports, ~55 KB — read by `firmware/adapters/IataCodeStore` with the same binary search as the airport names. Only `OpenSkyRouteFetcher` uses it; the other route sources return IATA codes directly, so a miss just leaves the ICAO code on display.
+
+It is checked in, and regenerated the same way:
+
+```bash
+python tools/gen_icao_iata.py
+```
+
+The logos and both lookup tables are uploaded to the device together:
 
 ```bash
 pio run --target uploadfs
 ```
+
+## Flash layout
+
+The ESP32's 4 MB is divided by [firmware/partitions.csv](firmware/partitions.csv) rather than the stock Arduino table, which sized the filesystem at 1.4 MB to hold ~850 KB of data while the app slots ran out at 1.25 MB:
+
+| Partition | Size | Holds |
+|---|---|---|
+| `app0`, `app1` | 1,507,328 bytes each | The firmware, twice over, so OTA stays possible |
+| `spiffs` | 1,048,576 bytes | LittleFS: airline logos, `airports.bin`, `iata.bin` |
+| `nvs` | 20,480 bytes | Saved config and WiFi credentials |
+
+Changing the partition table moves the filesystem, so a device flashed with an older layout needs its filesystem re-uploaded (`pio run --target uploadfs`) after the firmware. `nvs` keeps its offset, so saved settings and WiFi credentials survive the change.
 
 ## Architecture
 
@@ -139,6 +161,8 @@ All settings in the header files serve as **compile-time defaults**. On first bo
 - **`AeroAPIFetcher`** — HTTPS GET `/flights/{ident}`; returns route, operator codes, aircraft type, and registration.
 - **`FlightWallFetcher`** — HTTPS GET of small JSON blobs from the FlightWall CDN: airline display names, aircraft type display names, airport IATA codes. Called once per new callsign, then cached.
 - **`LocalLogoStore`** — Loads pre-dithered 32×32 RGB565 bitmaps from LittleFS. One `.bin` file per airline ICAO code. No network call.
+- **`AirportNameStore`** — Binary searches `/airports.bin` in LittleFS for an ICAO airport code's display name. No network call.
+- **`IataCodeStore`** — Binary searches `/iata.bin` in LittleFS for an ICAO airport code's IATA code, for the OpenSky route source. No network call.
 
 ### Core
 - **`FlightDataFetcher`** — Orchestrates the full enrichment pipeline. Manages the in-RAM cache, applies live telemetry from the current state vector (altitude, speed, heading, vertical rate, distance, bearing), and fills registration/type from the local ADS-B source when AeroAPI doesn't provide them.

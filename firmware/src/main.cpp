@@ -20,6 +20,7 @@ Configuration: UserConfiguration (location/filters/colors), TimingConfiguration 
 #include "adapters/FallbackFlightFetcher.h"
 #include "adapters/LocalLogoStore.h"
 #include "adapters/AirportNameStore.h"
+#include "adapters/IataCodeStore.h"
 #include "core/FlightDataFetcher.h"
 #include "adapters/NeoMatrixDisplay.h"
 #include "utils/TelnetLogger.h"
@@ -32,7 +33,8 @@ static Tar1090Fetcher             g_tar1090;
 static FallbackStateVectorFetcher g_stateFetcher(&g_tar1090, &g_openSky);
 static HexDbFetcher               g_hexDb;
 static AeroAPIFetcher             g_aeroApi;
-static OpenSkyRouteFetcher        g_openSkyRoute(g_openSky);
+static IataCodeStore              g_iataCodes;
+static OpenSkyRouteFetcher        g_openSkyRoute(g_openSky, g_iataCodes);
 // Chain: hexdb → AeroAPI (if key set) → OpenSky flights endpoint (if creds set)
 static FallbackFlightFetcher      g_aeroApiFallback(&g_aeroApi, &g_openSkyRoute);
 static FallbackFlightFetcher      g_flightFetcher(&g_hexDb, &g_aeroApiFallback);
@@ -173,6 +175,10 @@ void setup()
     // Airport name table lives in the same filesystem — must come after the
     // mount above.  Failure is non-fatal: names fall back to IATA / ICAO codes.
     g_airportNames.initialize();
+
+    // ICAO→IATA table, same filesystem again.  Only the OpenSky route source
+    // needs it; failure is non-fatal and leaves ICAO codes on display.
+    g_iataCodes.initialize();
 
     // Rapid power-cycle escape hatch.  When saved credentials are wrong the web
     // UI is unreachable, so there is no software route back in; cycling the

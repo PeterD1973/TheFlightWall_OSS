@@ -6,7 +6,7 @@ can slot into the FallbackFlightFetcher chain as a third-tier route source.
 Fills origin/destination ICAO and IATA codes, plus the operator ICAO code
 derived from the callsign prefix — registration and aircraft type are left empty
 (those come from hexdb in the primary tier).  IATA codes are resolved from the
-local PROGMEM table (IcaoIataTable.h) rather than making additional network
+local LittleFS table (IataCodeStore) rather than making additional network
 calls, and this adapter makes no network calls of its own beyond OpenSky.
 
 Requires:
@@ -16,14 +16,15 @@ Requires:
 
 #include "interfaces/BaseFlightFetcher.h"
 #include "adapters/OpenSkyFetcher.h"
-#include "config/IcaoIataTable.h"
+#include "adapters/IataCodeStore.h"
 #include "models/FlightInfo.h"
 #include "utils/TelnetLogger.h"
 
 class OpenSkyRouteFetcher : public BaseFlightFetcher
 {
 public:
-    explicit OpenSkyRouteFetcher(OpenSkyFetcher &sky) : _sky(sky) {}
+    OpenSkyRouteFetcher(OpenSkyFetcher &sky, IataCodeStore &iata)
+        : _sky(sky), _iata(iata) {}
 
     bool fetchFlightInfo(const String &callsign,
                          const String &icao24,
@@ -39,18 +40,13 @@ public:
         outInfo.origin.code_icao      = originIcao;
         outInfo.destination.code_icao = destIcao;
 
-        // Resolve IATA codes from flash — no extra network calls needed.
-        char iata[4];
-        if (originIcao.length() == 4)
-        {
-            if (icaoToIata(originIcao.c_str(), iata))
-                outInfo.origin.code_iata = String(iata);
-        }
-        if (destIcao.length() == 4)
-        {
-            if (icaoToIata(destIcao.c_str(), iata))
-                outInfo.destination.code_iata = String(iata);
-        }
+        // Resolve IATA codes from the filesystem — no extra network calls
+        // needed.  A miss just leaves the ICAO code to be displayed instead.
+        String iata;
+        if (_iata.getIataCode(originIcao, iata))
+            outInfo.origin.code_iata = iata;
+        if (_iata.getIataCode(destIcao, iata))
+            outInfo.destination.code_iata = iata;
 
         // Extract the ICAO airline code from the callsign prefix (letters before
         // the first digit: "MAY1234" → "MAY").  This fills the gap that the
@@ -83,4 +79,5 @@ public:
 
 private:
     OpenSkyFetcher &_sky;
+    IataCodeStore  &_iata;
 };
