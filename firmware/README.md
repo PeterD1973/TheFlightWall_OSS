@@ -213,6 +213,7 @@ The radar view replaces the flight card with a plan-position scope: every aircra
 
 - **Up is whatever Screen Orientation says the panel faces**, not north. This matches the direction arrow in the other views, so a blip's position on the panel is where the aircraft actually is as you look at the wall. Set Screen Orientation to `N` if you would rather read it as a conventional north-up chart.
 - **The outer ring is your search radius**, with rings at one third and two thirds of it. The footer reads `count/range`, e.g. `4/20km`.
+- **The scope is green**, independent of the Text Colour setting, with the rings at a third of that brightness. Other aircraft are green; the tracked one is white.
 - **The cycled aircraft is bracketed** and is the one described in the right-hand column. It still advances on the Display Cycle timer, so the detail pane rotates through everything on the scope.
 - **Aircraft slightly beyond the radius are pinned to the rim** rather than dropped, since the fetchers can return one just outside the search circle.
 

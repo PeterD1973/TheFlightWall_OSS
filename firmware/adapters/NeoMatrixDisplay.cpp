@@ -48,6 +48,14 @@ static constexpr int kRadarCy    = 31;
 static constexpr int kRadarR     = 29;
 static constexpr int kRadarInfoX = 66;   // 10 chars of size-1 text to the edge
 
+// The scope itself is green whatever the configured text colour is — it reads
+// as a radar that way.  Rings are drawn at a third of this, which keeps them
+// legible without hiding a blip sitting on one.  The detail column beside the
+// scope still uses the user's text colour.
+static constexpr uint8_t kRadarGreenR = 0;
+static constexpr uint8_t kRadarGreenG = 255;
+static constexpr uint8_t kRadarGreenB = 0;
+
 static constexpr int kRadarIdentY = 3;
 static constexpr int kRadarTypeY  = 12;
 static constexpr int kRadarDistY  = 25;
@@ -752,12 +760,13 @@ void NeoMatrixDisplay::displayRadar(const std::vector<FlightInfo> &flights)
                                       g_config.text_color_g,
                                       g_config.text_color_b);
     const uint16_t white = panelColor(255, 255, 255);
+    const uint16_t green = panelColor(kRadarGreenR, kRadarGreenG, kRadarGreenB);
     // Rings sit behind the blips, so they are drawn at a third intensity:
     // bright enough to read the ranges off, dim enough not to hide an
     // aircraft sitting on one.
-    const uint16_t ring  = panelColor(g_config.text_color_r / 3,
-                                      g_config.text_color_g / 3,
-                                      g_config.text_color_b / 3);
+    const uint16_t ring  = panelColor(kRadarGreenR / 3,
+                                      kRadarGreenG / 3,
+                                      kRadarGreenB / 3);
 
     _matrix->fillScreen(0);
     if (g_config.display_border)
@@ -770,7 +779,7 @@ void NeoMatrixDisplay::displayRadar(const std::vector<FlightInfo> &flights)
     if (!flights.empty() && _currentFlightIndex < flights.size())
         selected = &flights[_currentFlightIndex];
 
-    drawRadarBlips(flights, selected, color, white);
+    drawRadarBlips(flights, selected, green, white);
     drawRadarInfo(flights, selected, color);
 }
 
