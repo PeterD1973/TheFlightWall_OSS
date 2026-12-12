@@ -42,6 +42,19 @@ public:
 private:
     WiFiServer _server{80};
 
+    // Client addresses already announced in the log.  The page polls once a
+    // second, so logging every request would bury everything else — but the
+    // first contact from any address is exactly what you want when a client
+    // cannot reach the device at all, so that one is always recorded.
+    static constexpr uint8_t kMaxSeenClients = 8;
+    uint32_t _seenClients[kMaxSeenClients] = {};
+    uint8_t  _seenCount = 0;
+    uint8_t  _seenNext  = 0;
+
+    // Returns true the first time this address is seen (and after it has been
+    // evicted, which only happens once more than kMaxSeenClients are active).
+    bool noteClient(uint32_t addr);
+
     // Current card pushed by setCurrentFlight()
     FlightInfo              _displayFlight;
     bool                    _displayActive  = false;

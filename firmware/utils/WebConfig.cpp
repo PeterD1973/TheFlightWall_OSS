@@ -30,10 +30,36 @@ void WebConfig::end()
     Log.println("WebConfig: UI stopped (port released)");
 }
 
+bool WebConfig::noteClient(uint32_t addr)
+{
+    for (uint8_t i = 0; i < _seenCount; ++i)
+        if (_seenClients[i] == addr)
+            return false;
+
+    if (_seenCount < kMaxSeenClients)
+    {
+        _seenClients[_seenCount++] = addr;
+    }
+    else
+    {
+        // Oldest slot wins; a busy network simply re-announces now and then.
+        _seenClients[_seenNext] = addr;
+        _seenNext = (uint8_t)((_seenNext + 1) % kMaxSeenClients);
+    }
+    return true;
+}
+
 void WebConfig::loop()
 {
     WiFiClient client = _server.accept();
     if (!client) return;
+
+    // Logged before the request is read, so a client that connects and then
+    // says nothing still shows up — that is the signature of a browser's
+    // speculative pre-connect, and of a half-open connection.
+    const IPAddress peer = client.remoteIP();
+    if (noteClient((uint32_t)peer))
+        Log.printf("WebConfig: first contact from %s\n", peer.toString().c_str());
 
     // ── Read request headers (until CRLFCRLF) ─────────────────────────────
     String raw;
@@ -50,7 +76,15 @@ void WebConfig::loop()
         }
         if (!headersRead) delay(1);
     }
-    if (!headersRead) { client.stop(); return; }
+    if (!headersRead)
+    {
+        // The elapsed time distinguishes the two cases: ~2000ms is a socket
+        // that stalled, a few ms is a browser pre-connect it never used.
+        Log.printf("WebConfig: %s connected but sent no request (%lums)\n",
+                   peer.toString().c_str(), (unsigned long)(millis() - t0));
+        client.stop();
+        return;
+    }
 
     // ── Parse request line ─────────────────────────────────────────────────
     int sp1 = raw.indexOf(' ');
@@ -70,6 +104,12 @@ void WebConfig::loop()
     {
         r.path = fullPath;
     }
+
+    // Poll endpoints stay silent: /api/log is read once a second and would
+    // otherwise feed itself, each line appearing in the next poll's response.
+    if (r.path != "/api/log" && r.path != "/api/display")
+        Log.printf("WebConfig: %s %s from %s\n",
+                   r.method.c_str(), r.path.c_str(), peer.toString().c_str());
 
     // ── Read POST body (Content-Length driven) ─────────────────────────────
     if (r.method == "POST")
@@ -120,6 +160,7 @@ void WebConfig::sendHttp(WiFiClient &c, int code,
     c.printf("HTTP/1.1 %d %s\r\n"
              "Content-Type: %s\r\n"
              "Content-Length: %u\r\n"
+             "Cache-Control: no-store\r\n"
              "Connection: close\r\n\r\n",
              code, reason, contentType, (unsigned)body.length());
     c.print(body);
@@ -127,9 +168,13 @@ void WebConfig::sendHttp(WiFiClient &c, int code,
 
 void WebConfig::sendHtmlDirect(WiFiClient &c, const char *html, size_t len)
 {
+    // no-store, so "the page loads" always means the device answered just now.
+    // A cached shell with dead fetches behind it looks identical to a healthy
+    // one, which has cost real debugging time.
     c.printf("HTTP/1.1 200 OK\r\n"
              "Content-Type: text/html; charset=utf-8\r\n"
              "Content-Length: %u\r\n"
+             "Cache-Control: no-store\r\n"
              "Connection: close\r\n\r\n",
              (unsigned)len);
     // Send in 512-byte chunks to avoid any single large write
