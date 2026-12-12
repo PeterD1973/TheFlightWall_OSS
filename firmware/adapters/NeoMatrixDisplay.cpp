@@ -850,23 +850,25 @@ void NeoMatrixDisplay::drawRadarInfo(const FlightInfo *selected, uint16_t color)
 
     if (selected != nullptr)
     {
-        drawTextLine(kRadarInfoX, kRadarIdentY, truncate(selected->ident, 10), color);
+        // Top line: the flight's callsign — or, for a private aircraft, its owner in
+        // place of it.  The owner is what identifies a private jet, and the column
+        // has no airline row for it to go in, so it takes the flight number's place.
+        const String top = selected->owner.length()
+                         ? fitOwner(selected->owner, 10)
+                         : selected->ident;
+        drawTextLine(kRadarInfoX, kRadarIdentY, truncate(top, 10), color);
 
         const String type = selected->aircraft_code.length()
                           ? selected->aircraft_code
                           : selected->operator_icao;
         drawTextLine(kRadarInfoX, kRadarTypeY, truncate(type, 10), color);
 
-        // Route completes the identity group.  Skipped when neither end is
-        // known, rather than drawing a bare separator.
-        // This column has no airline row, so a private aircraft's owner takes the
-        // third identity line — in place of the route, which a private jet rarely
-        // has.  Otherwise: the route for airline traffic, the category for the rest.
-        const String third = selected->owner.length()
-                           ? fitOwner(selected->owner, 10)
-                           : routeOrCategory(*selected);
-        if (third.length() > 0)
-            drawTextLine(kRadarInfoX, kRadarRouteY, truncate(third, 10), color);
+        // Route completes the identity group: the route where there is one,
+        // otherwise the category (MIL / PVT / GA).  Skipped when there is neither,
+        // rather than drawing a bare separator.
+        const String route = routeOrCategory(*selected);
+        if (route.length() > 0)
+            drawTextLine(kRadarInfoX, kRadarRouteY, truncate(route, 10), color);
 
         // Miles and a comma-separated altitude, the same as the card views.
         if (!isnan(selected->distance_km))
