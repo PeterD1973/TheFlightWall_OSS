@@ -1,0 +1,7 @@
+# TODO
+
+- [ ] **1. Add enrichment sources** — _in progress_
+- [ ] **2. Add FlightRadar24 and adsb.lol as alternative primary sources**
+- [ ] **3. Fix holes in how GA aircraft are shown**
+- [ ] **4. Show military aircraft routes where possible**
+- [ ] **5. Show the current local time instead of "no flights found" by default**
