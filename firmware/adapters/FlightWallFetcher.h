@@ -1,15 +1,16 @@
 #pragma once
 
 #include <Arduino.h>
-#include <HTTPClient.h>
-#include <WiFiClientSecure.h>
 #include <ArduinoJson.h>
 #include "config/APIConfiguration.h"
+#include "utils/HttpJson.h"
 
 class FlightWallFetcher
 {
 public:
-    FlightWallFetcher() = default;
+    // Shares the enrichment HTTP client, so a name lookup never opens a second
+    // TLS session alongside the adsbdb / hexdb one.
+    explicit FlightWallFetcher(HttpJson &http) : _http(http) {}
     ~FlightWallFetcher() = default;
 
     bool getAirlineName(const String &airlineIcao, String &outDisplayNameFull);
@@ -19,5 +20,5 @@ public:
                          String &outDisplayNameFull);
 
 private:
-    bool httpGetJson(const String &url, String &outPayload);
+    HttpJson &_http;
 };

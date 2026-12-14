@@ -10,6 +10,7 @@
 #include "adapters/OwnerStore.h"
 #include "models/StateVector.h"
 #include "models/FlightInfo.h"
+#include "utils/HttpJson.h"
 
 struct CachedFlightEntry
 {
@@ -20,10 +21,13 @@ struct CachedFlightEntry
 class FlightDataFetcher
 {
 public:
+    // `http` is the client the enrichment fetchers share; it is closed at the end
+    // of each pass so its TLS buffers are not held between cycles.
     // logoStore, airportNames and owners may be nullptr — the corresponding lookup
     // is simply skipped and the affected fields are left empty.
     FlightDataFetcher(BaseStateVectorFetcher *stateFetcher,
                       BaseFlightFetcher      *flightFetcher,
+                      HttpJson               &http,
                       BaseLogoStore          *logoStore    = nullptr,
                       AirportNameStore       *airportNames = nullptr,
                       OwnerStore             *owners       = nullptr);
@@ -34,6 +38,7 @@ public:
 private:
     BaseStateVectorFetcher *_stateFetcher;
     BaseFlightFetcher      *_flightFetcher;
+    HttpJson               &_http;
     BaseLogoStore          *_logoStore;
     AirportNameStore       *_airportNames;
     OwnerStore             *_owners;

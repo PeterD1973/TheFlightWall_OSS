@@ -3,7 +3,8 @@ Purpose: Orchestrate fetching and enrichment of flight data for display.
 Flow:
 1) Use BaseStateVectorFetcher to fetch nearby state vectors by geo filter.
 2) Classify every aircraft as airline, military or GA (AircraftClassifier).
-3) Airline traffic: fetch enrichment data (hexdb primary, AeroAPI fallback),
+3) Airline traffic: fetch enrichment data (adsbdb primary with hexdb.io filling
+   its gaps, then AeroAPI / OpenSky as fallbacks),
    then humanise it: aircraft type name from the CDN, airport names from the
    local LittleFS table.
    Military and GA: admitted from the state vector alone.  Neither has route
@@ -63,10 +64,11 @@ static FlightInfo makeBasicFlight(const StateVector &s, FlightCategory category)
 
 FlightDataFetcher::FlightDataFetcher(BaseStateVectorFetcher *stateFetcher,
                                      BaseFlightFetcher      *flightFetcher,
+                                     HttpJson               &http,
                                      BaseLogoStore          *logoStore,
                                      AirportNameStore       *airportNames,
                                      OwnerStore             *owners)
-    : _stateFetcher(stateFetcher), _flightFetcher(flightFetcher),
+    : _stateFetcher(stateFetcher), _flightFetcher(flightFetcher), _http(http),
       _logoStore(logoStore), _airportNames(airportNames), _owners(owners) {}
 
 void FlightDataFetcher::applyOwner(FlightInfo &f)
@@ -100,7 +102,7 @@ size_t FlightDataFetcher::fetchFlights(std::vector<StateVector> &outStates,
     Log.printf("FlightDataFetcher: free heap: %u B  max block: %u B\n",
                (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
 
-    // Process nearest aircraft first so hexdb budget goes to the most likely
+    // Process nearest aircraft first so the lookup budget goes to the most likely
     // display candidates.
     std::sort(outStates.begin(), outStates.end(),
         [](const StateVector &a, const StateVector &b) {
@@ -111,7 +113,7 @@ size_t FlightDataFetcher::fetchFlights(std::vector<StateVector> &outStates,
     // the capacity, so after the first busy cycle this costs nothing.
     outFlights.reserve(std::min(outStates.size(), kMaxPlottedAircraft));
 
-    FlightWallFetcher fw;
+    FlightWallFetcher fw(_http);
     const size_t totalStates = outStates.size();
     size_t stateIdx = 0;
 
@@ -174,7 +176,7 @@ size_t FlightDataFetcher::fetchFlights(std::vector<StateVector> &outStates,
         }
         else
         {
-            // Cache miss — fetch from hexdb (primary) / AeroAPI (fallback)
+            // Cache miss — fetch from adsbdb (primary, hexdb filling its gaps) / AeroAPI / OpenSky
             Log.printf("FlightDataFetcher: [%u/%u] fetching %s\n",
                        stateIdx, totalStates, s.callsign.c_str());
             const bool fetchOk = _flightFetcher->fetchFlightInfo(s.callsign, s.icao24, info);
@@ -197,11 +199,11 @@ size_t FlightDataFetcher::fetchFlights(std::vector<StateVector> &outStates,
                 }
             }
 
-            // Resolve the airline name from the CDN.  hexdb supplies
-            // RegisteredOwners, which is the registered *owner* and is often a
+            // Resolve the airline name from the CDN.  adsbdb and hexdb both supply
+            // the registered *owner* when they have nothing better, and that is often a
             // leasing company ("SMBC Aviation Capital") rather than the airline
             // actually operating the flight, so the CDN name wins where it has an
-            // entry.  Whatever hexdb gave us stays as the fallback.
+            // entry.  Whatever they gave us stays as the fallback.
             if (info.operator_icao.length())
             {
                 String airlineFull;
@@ -268,7 +270,7 @@ size_t FlightDataFetcher::fetchFlights(std::vector<StateVector> &outStates,
 
         // Showing only the nearest flight: stop spending API calls as soon as
         // one displayable result is in hand, so distant aircraft don't consume
-        // hexdb budget.  The loop itself carries on — see lookupsExhausted.
+        // lookup budget.  The loop itself carries on — see lookupsExhausted.
         if (g_config.display_nearest_only && !lookupsExhausted && isDisplayable(info))
         {
             lookupsExhausted = true;
@@ -276,6 +278,10 @@ size_t FlightDataFetcher::fetchFlights(std::vector<StateVector> &outStates,
                        "no further lookups\n", s.callsign.c_str());
         }
     }
+
+    // Lookups for this pass are done: free the TLS buffers rather than hold them
+    // idle until the next cache miss.
+    _http.close();
 
     // Sort nearest first, so the display's filtered view of this list is nearest
     // first too and nearest-only can simply take the first entry.

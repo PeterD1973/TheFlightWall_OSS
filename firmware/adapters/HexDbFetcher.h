@@ -11,37 +11,49 @@ Airport IATA lookups are cached in _iataCache for the device's lifetime.  Airpor
 codes never change, so no TTL is needed.  After the first cycle every origin and
 destination resolves instantly from the map — zero extra HTTP calls.
 
-A persistent WiFiClientSecure is reused across all calls to hexdb.io within a
-single fetch cycle so TLS is only negotiated once (same keep-alive trick as
-AeroAPIFetcher, avoids repeated ~40 KB mbedTLS context allocations).
+hexdb.io is the FALLBACK enrichment source: AdsbdbFetcher is tried first and calls
+lookupAircraft() / lookupRoute() here only for whatever adsbdb left empty.  This
+class is also a complete BaseFlightFetcher in its own right, used as the last
+resort when OpenSky has priority.  HTTP goes through the shared HttpJson client.
 */
 
 #include <Arduino.h>
-#include <HTTPClient.h>
-#include <WiFiClientSecure.h>
 #include <map>
 #include "interfaces/BaseFlightFetcher.h"
+#include "utils/CircuitBreaker.h"
+#include "utils/HttpJson.h"
 
 class HexDbFetcher : public BaseFlightFetcher
 {
 public:
-    HexDbFetcher()  = default;
+    explicit HexDbFetcher(HttpJson &http) : _http(http) {}
     ~HexDbFetcher() override = default;
 
+    // Returns true when hexdb gave a definitive answer to at least one lookup — a
+    // 404 "unknown" counts — so the caller can cache the outcome.  False means
+    // every request failed and the flight should be retried next cycle.
     bool fetchFlightInfo(const String &callsign,
                          const String &icao24,
                          FlightInfo   &outInfo) override;
 
-private:
-    WiFiClientSecure         _client;
-    bool                     _configured = false;
+    // The individual lookups, for use as a fallback.  Both fill only the fields
+    // that are still empty in `out`, and never overwrite what another source set.
+    //   lookupAircraft: registration, aircraft_code, operator_icao,
+    //                   airline_display_name_full (the registered owner)
+    //   lookupRoute:    origin / destination, ICAO and IATA
+    HttpJsonResult lookupAircraft(const String &icao24,   FlightInfo &out);
+    HttpJsonResult lookupRoute   (const String &callsign, FlightInfo &out);
 
-    // Circuit breaker: after kFailThreshold consecutive failures, pause all
-    // hexdb requests for kBlackoutMs to let rate-limiting windows expire.
-    static constexpr uint8_t  kFailThreshold = 3;
-    static constexpr uint32_t kBlackoutMs    = 60000;
-    uint8_t                   _consecutiveFails = 0;
-    uint32_t                  _blackoutUntilMs  = 0;
+    // The ICAO airline code from a callsign prefix: letters before the first digit
+    // ("MAY1234" → "MAY").  Empty when the prefix is under two letters.
+    static String airlinePrefix(const String &callsign);
+
+private:
+    HttpJson      &_http;
+
+    // Circuit breaker: after three consecutive failures, pause all hexdb requests
+    // for a minute to let rate-limiting windows expire.  A 404 is not a failure.
+    CircuitBreaker _breaker{"HexDbFetcher"};
 
     // ICAO → IATA airport code cache.  Stored as "" when the airport has no
     // IATA code (e.g. small GA fields) so we never retry a known miss.
@@ -49,11 +61,7 @@ private:
     static constexpr size_t  kMaxIataCache = 128;
     std::map<String, String> _iataCache;
 
-    // HTTP status of the most recent httpGet() (-1 = transport error / skipped).
-    int                      _lastHttpCode = -1;
-
     void storeIata(const String &icao, const String &iata);
-    bool httpGet(const String &url, String &outPayload);
 
     // Looks up the IATA code for an ICAO airport code.  Returns true and fills
     // outIata when a code is found.  Result (including empty-string misses) is

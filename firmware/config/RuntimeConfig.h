@@ -82,8 +82,8 @@ struct RuntimeConfig
     char     aeroapi_key[64];
 
     // Route lookup source priority
-    // false (default): hexdb → AeroAPI → OpenSky
-    // true:            OpenSky → AeroAPI → hexdb  (useful when hexdb is rate-limited)
+    // false (default): adsbdb (+ hexdb for its gaps) → AeroAPI → OpenSky
+    // true:            OpenSky → AeroAPI → adsbdb (+ hexdb)  (useful when adsbdb is rate-limited)
     bool     opensky_priority;
 
     // Filtering
