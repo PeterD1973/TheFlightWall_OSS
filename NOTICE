@@ -1,0 +1,17 @@
+TheFlightWall (this fork)
+
+This product includes software derived from the following project, used under the
+Apache License, Version 2.0 (see LICENSE):
+
+  TheFlightWall_OSS — https://github.com/chaim354/TheFlightWall_OSS
+  Original work by Charles Schwartz (GitHub: chaim354)
+
+  Derived files in this repository, each carrying a notice describing what was
+  changed from the original:
+    firmware/adapters/AdsbdbFetcher.h, .cpp   adsbdb.com enrichment
+    firmware/utils/HttpJson.h, .cpp           shared HTTPS + JSON client
+    firmware/utils/RouteUtils.h               multi-leg route parsing (parseFirstLeg)
+
+The wider project descends from TheFlightWall_OSS by AxisNimble
+(https://github.com/AxisNimble/TheFlightWall_OSS) via the "biohead" fork; see the
+Credits section of README.md.

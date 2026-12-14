@@ -18,6 +18,8 @@ This fork contains the following enhancements:
    information cannot be found.
 6) A more readable alternative view showing full airport names.
 7) A radar view plotting every aircraft in range on a plan-position scope.
+8) [adsbdb.com](https://www.adsbdb.com) as the primary free enrichment source, with hexdb.io
+   filling whatever it lacks (see *Flight enrichment sources* below).
 
 The original project has an official product available:
 
@@ -42,7 +44,20 @@ Firmware built with PlatformIO / Arduino framework, targeting the `wemos_d1_mini
 
 The data for this project consists of two main data sources:
 1. Core public [ADS-B](https://en.wikipedia.org/wiki/Automatic_Dependent_Surveillance%E2%80%93Broadcast) data for flight positions and callsigns - using [OpenSky](https://opensky-network.org) 
-2. Flight information lookup - aircraft, airline, and route (origin/destination airport). This is typically the hardest / most expensive information to find. Using [FlightAware AeroAPI](https://flightaware.com/aeroapi) (PAID) and [hexdb.io](https://opensky-network.org) (FREE)
+2. Flight information lookup - aircraft, airline, and route (origin/destination airport). This is typically the hardest / most expensive information to find. Using [adsbdb.com](https://www.adsbdb.com) (FREE, primary), [hexdb.io](https://hexdb.io) (FREE, fills the gaps adsbdb leaves) and [FlightAware AeroAPI](https://flightaware.com/aeroapi) (PAID, last resort). adsbdb and hexdb.io need no API key.
+
+### Flight enrichment sources
+
+Each airline flight is looked up once and the answer cached (30 minutes by default). The lookups run in this order, and each only fills what the one before it left empty:
+
+1. **adsbdb.com** — route (origin and destination, ICAO and IATA codes), airline, and the aircraft's registration, type and operator. No key.
+2. **hexdb.io** — asked *per field*, only for what adsbdb did not return, so when adsbdb knows a flight hexdb is never contacted. In a sample of live airline traffic adsbdb had the route for about 83% of flights (hexdb 63%) but the aircraft record for only 75% (hexdb 92%), so expect the aircraft fallback to fire for roughly one new flight in six and the route fallback only occasionally.
+3. **FlightAware AeroAPI** — only when neither has a route, and only if a key is set.
+4. **OpenSky flights endpoint** — only if OpenSky credentials are set.
+
+Ticking *Prioritise OpenSky for route lookup* in the web UI (it takes effect after a restart) reverses the order (OpenSky → AeroAPI → adsbdb/hexdb). What reaches the display is unchanged by the choice of source: the same fields, in the same formats and units, with the flight shown by its callsign as before.
+
+Each lookup logs which source supplied the route and the aircraft (`[route:adsbdb aircraft:hexdb]`), and when hexdb was used, the running fallback counts since boot, so you can see the real rate on your own wall. A source that fails three times in a row is paused for a minute; an "unknown flight" answer (HTTP 404) is not a failure and does not count towards that.
 
 ### Setting up OpenSky
 1. Register for an [OpenSky](https://opensky-network.org/) account
@@ -135,7 +150,7 @@ main.cpp
 ### Data flow (each fetch cycle)
 
 1. `FallbackStateVectorFetcher` fetches nearby aircraft positions — local ADS-B first, OpenSky if unavailable.
-2. `FlightDataFetcher` enriches each callsign: AeroAPI for route/airline/aircraft, FlightWall CDN for human-readable aircraft names, `AirportNameStore` for airport names, `LocalLogoStore` for the airline logo bitmap.  Results are cached in RAM (default 30 min) to minimise API calls.
+2. `FlightDataFetcher` enriches each callsign: adsbdb (then hexdb.io, AeroAPI, OpenSky) for route/airline/aircraft, FlightWall CDN for human-readable aircraft names, `AirportNameStore` for airport names, `LocalLogoStore` for the airline logo bitmap.  Results are cached in RAM (default 30 min) to minimise API calls.
 3. `NeoMatrixDisplay` cycles through the enriched `FlightInfo` list, rendering one card per `display_cycle_seconds`.
 
 ---
@@ -159,6 +174,8 @@ All settings in the header files serve as **compile-time defaults**. On first bo
 - **`Tar1090Fetcher`** — HTTP GET `/tar1090/data/aircraft.json` from a local ADS-B receiver; parses position, registration (`r`), and aircraft type (`t`). Returns `false` when the host is not configured, triggering fallback.
 - **`OpenSkyFetcher`** — OAuth2 token fetch + `states/all` query filtered to a bounding box; parses the state vector array.
 - **`FallbackStateVectorFetcher`** — Wraps primary + secondary fetcher; tracks which source was used last cycle so `main.cpp` can apply the appropriate fetch interval.
+- **`AdsbdbFetcher`** — Primary enrichment. adsbdb.com `/v0/callsign/{callsign}` for route and airline, `/v0/aircraft/{icao24}` for registration, type and operator; calls `HexDbFetcher` for any field it did not get. Derived from [chaim354/TheFlightWall_OSS](https://github.com/chaim354/TheFlightWall_OSS).
+- **`HexDbFetcher`** — hexdb.io aircraft and route lookups, with a bounded airport ICAO→IATA cache. The fallback behind `AdsbdbFetcher`, and a complete fetcher in its own right when OpenSky has priority.
 - **`AeroAPIFetcher`** — HTTPS GET `/flights/{ident}`; returns route, operator codes, aircraft type, and registration.
 - **`FlightWallFetcher`** — HTTPS GET of small JSON blobs from the FlightWall CDN: airline display names, aircraft type display names, airport IATA codes. Called once per new callsign, then cached.
 - **`LocalLogoStore`** — Loads pre-dithered 32×32 RGB565 bitmaps from LittleFS. One `.bin` file per airline ICAO code. No network call.
@@ -174,6 +191,8 @@ All settings in the header files serve as **compile-time defaults**. On first bo
 ### Utils
 - **`WebConfig`** — Single-file HTTP server (no external web framework). Serves the config/log UI, handles `GET /api/config` and `POST /api/config`, streams the serial log via `GET /api/log`.
 - **`WifiProvisioner`** — Captive-portal AP for first-boot WiFi setup. Saves credentials to NVS.
+- **`HttpJson`** — One shared HTTPS+JSON client for adsbdb, hexdb.io and the CDN name lookups, so only one TLS session (about 40 KB of mbedTLS buffers) is ever live on the enrichment path. Streams the response into ArduinoJson through a field filter, bounds the TLS handshake at 15 s, and is closed at the end of each fetch pass. Derived from the same upstream project.
+- **`CircuitBreaker`** — Pauses a source for a minute after three consecutive failures.
 - **`TelnetLogger`** — `Log.print/printf` wrapper; output appears on the serial monitor and in the web UI log pane simultaneously.
 
 ---
@@ -295,3 +314,18 @@ The firmware can be built and uploaded to the ESP32 using [PlatformIO](https://p
    - Click "Upload Filesystem Image" in the Platform submenu
 
 
+
+## Tests
+
+The Arduino-free parts of the enrichment path (route parsing and the JSON field filters, checked against real adsbdb and hexdb.io responses) have host-side tests that need no hardware:
+
+```
+cd firmware
+pio test -e native
+```
+
+## Credits
+
+The adsbdb.com enrichment, the shared HTTPS+JSON client (`HttpJson`) and the multi-leg route parser (`RouteUtils`) are derived from **[TheFlightWall_OSS](https://github.com/chaim354/TheFlightWall_OSS) by Charles Schwartz (chaim354)**, used under the Apache License 2.0. Each derived file carries a notice saying what was changed; see also [NOTICE](NOTICE).
+
+This project descends from the original [TheFlightWall](https://github.com/AxisNimble/TheFlightWall_OSS) by AxisNimble, through the biohead fork. Data comes from [adsbdb.com](https://www.adsbdb.com), [hexdb.io](https://hexdb.io), [OpenSky Network](https://opensky-network.org), [FlightAware AeroAPI](https://flightaware.com/aeroapi) and, for owner names, [celebplanes.com](https://www.celebplanes.com).

@@ -15,6 +15,7 @@ Configuration: UserConfiguration (location/filters/colors), TimingConfiguration 
 #include "adapters/Tar1090Fetcher.h"
 #include "adapters/FallbackStateVectorFetcher.h"
 #include "adapters/AeroAPIFetcher.h"
+#include "adapters/AdsbdbFetcher.h"
 #include "adapters/HexDbFetcher.h"
 #include "adapters/OpenSkyRouteFetcher.h"
 #include "adapters/FallbackFlightFetcher.h"
@@ -25,6 +26,7 @@ Configuration: UserConfiguration (location/filters/colors), TimingConfiguration 
 #include "core/FlightDataFetcher.h"
 #include "core/FlightFilter.h"
 #include "adapters/NeoMatrixDisplay.h"
+#include "utils/HttpJson.h"
 #include "utils/TelnetLogger.h"
 #include "utils/WebConfig.h"
 #include "utils/WifiProvisioner.h"
@@ -33,14 +35,18 @@ Configuration: UserConfiguration (location/filters/colors), TimingConfiguration 
 static OpenSkyFetcher             g_openSky;
 static Tar1090Fetcher             g_tar1090;
 static FallbackStateVectorFetcher g_stateFetcher(&g_tar1090, &g_openSky);
-static HexDbFetcher               g_hexDb;
+// One HTTPS client shared by adsbdb, hexdb.io and the CDN name lookups, so only a
+// single TLS session (~40 KB of mbedTLS buffers) is ever live on the enrichment path.
+static HttpJson                   g_http;
+static HexDbFetcher               g_hexDb(g_http);
+static AdsbdbFetcher              g_adsbdb(g_http, g_hexDb);
 static AeroAPIFetcher             g_aeroApi;
 static IataCodeStore              g_iataCodes;
 static OwnerStore                 g_owners;
 static OpenSkyRouteFetcher        g_openSkyRoute(g_openSky, g_iataCodes);
-// Chain: hexdb → AeroAPI (if key set) → OpenSky flights endpoint (if creds set)
+// Chain: adsbdb (hexdb for its gaps) → AeroAPI (if key set) → OpenSky flights endpoint (if creds set)
 static FallbackFlightFetcher      g_aeroApiFallback(&g_aeroApi, &g_openSkyRoute);
-static FallbackFlightFetcher      g_flightFetcher(&g_hexDb, &g_aeroApiFallback);
+static FallbackFlightFetcher      g_flightFetcher(&g_adsbdb, &g_aeroApiFallback);
 static LocalLogoStore             g_logoStore;
 static AirportNameStore           g_airportNames;
 static FlightDataFetcher         *g_fetcher = nullptr;
@@ -159,12 +165,12 @@ void setup()
     loadConfig();
 
     // Reconfigure the flight-fetcher chain based on the saved priority setting.
-    // Default:          hexdb → AeroAPI → OpenSky
-    // opensky_priority: OpenSky → AeroAPI → hexdb
+    // Default:          adsbdb (+ hexdb for its gaps) → AeroAPI → OpenSky
+    // opensky_priority: OpenSky → AeroAPI → adsbdb (+ hexdb)
     if (g_config.opensky_priority)
     {
         g_aeroApiFallback.setPrimary(&g_aeroApi);
-        g_aeroApiFallback.setSecondary(&g_hexDb);
+        g_aeroApiFallback.setSecondary(&g_adsbdb);
         g_flightFetcher.setPrimary(&g_openSkyRoute);
         g_flightFetcher.setSecondary(&g_aeroApiFallback);
     }
@@ -276,17 +282,18 @@ void setup()
         }
     }
 
-    // hexdb.io is always the primary enrichment source (free, no key required).
-    // AeroAPI is used only as a fallback when hexdb has no route for a callsign,
-    // and only when a key has been saved via the web config UI.
+    // adsbdb.com is always the primary enrichment source (free, no key required),
+    // with hexdb.io filling whatever fields it lacks.  AeroAPI is used only as a
+    // fallback when neither has a route for a callsign, and only when a key has
+    // been saved via the web config UI.
     if (g_config.opensky_priority)
-        Log.printf("Flight enrichment: OpenSky primary%s + hexdb fallback\n",
+        Log.printf("Flight enrichment: OpenSky primary%s + adsbdb/hexdb fallback\n",
                    strlen(g_config.aeroapi_key) > 0 ? " + AeroAPI" : "");
     else
-        Log.printf("Flight enrichment: hexdb.io primary%s%s\n",
+        Log.printf("Flight enrichment: adsbdb.com primary (hexdb.io fills gaps)%s%s\n",
                    strlen(g_config.aeroapi_key)       > 0 ? " + AeroAPI fallback"       : "",
                    strlen(g_config.opensky_client_id) > 0 ? " + OpenSky route fallback" : "");
-    g_fetcher = new FlightDataFetcher(&g_stateFetcher, &g_flightFetcher,
+    g_fetcher = new FlightDataFetcher(&g_stateFetcher, &g_flightFetcher, g_http,
                                       &g_logoStore, &g_airportNames, &g_owners);
 
     // Force the first fetch to fire on the very first loop() iteration rather

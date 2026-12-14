@@ -1,0 +1,175 @@
+/*
+Purpose: Primary flight enrichment via adsbdb.com, with hexdb.io as the per-field
+fallback.  See AdsbdbFetcher.h for the design, and for the credit to the project
+this was derived from.
+
+Flow per uncached callsign:
+  1. adsbdb aircraft by ICAO24   → registration, type, operator, registered owner
+  2. adsbdb route by callsign    → origin/destination (ICAO + IATA), airline
+  3. hexdb route / aircraft      → only for a field still empty after 1 and 2
+  4. callsign prefix             → operator_icao, if nothing else supplied one
+
+Lookups are batched by host — both adsbdb calls, then any hexdb ones — because
+HttpJson holds a single connection: interleaving would re-handshake on every call.
+*/
+#include "adapters/AdsbdbFetcher.h"
+#include "utils/EnrichmentFilters.h"
+#include "utils/JsonFields.h"
+#include "utils/TelnetLogger.h"
+
+static constexpr const char *kBase = "https://api.adsbdb.com/v0";
+
+// ---------------------------------------------------------------------------
+HttpJsonResult AdsbdbFetcher::lookupAircraft(const String &icao24, FlightInfo &out)
+{
+    String hex = icao24;
+    hex.trim();
+    hex.toUpperCase();
+    if (hex.length() == 0)
+        return HttpJsonResult::Failed;
+
+    JsonDocument filter;
+    EnrichmentFilters::adsbdbAircraft(filter);
+    JsonDocument doc;
+    const HttpJsonResult r = _http.getJson(String(kBase) + "/aircraft/" + hex,
+                                           doc, &filter, &_breaker);
+    if (r != HttpJsonResult::Ok)
+        return r;
+
+    JsonVariantConst ac = doc.as<JsonVariantConst>()["response"]["aircraft"];
+    if (ac.isNull())
+        return HttpJsonResult::NotFound;
+
+    JsonFields::fillIfEmpty(out.registration,  ac["registration"]);
+    JsonFields::fillIfEmpty(out.aircraft_code, ac["icao_type"]);
+    // Same precedence as hexdb: the airframe's own operator code first.  May be null.
+    JsonFields::fillIfEmpty(out.operator_icao, ac["registered_owner_operator_flag_code"]);
+    JsonFields::fillIfEmpty(out.airline_display_name_full, ac["registered_owner"]);
+    return r;
+}
+
+// ---------------------------------------------------------------------------
+HttpJsonResult AdsbdbFetcher::lookupRoute(const String &callsign, FlightInfo &out)
+{
+    String cs = callsign;
+    cs.trim();
+    if (cs.length() == 0)
+        return HttpJsonResult::Failed;
+
+    JsonDocument filter;
+    EnrichmentFilters::adsbdbRoute(filter);
+    JsonDocument doc;
+    const HttpJsonResult r = _http.getJson(String(kBase) + "/callsign/" + cs,
+                                           doc, &filter, &_breaker);
+    if (r != HttpJsonResult::Ok)
+        return r;
+
+    JsonVariantConst fr = doc.as<JsonVariantConst>()["response"]["flightroute"];
+    if (fr.isNull())
+        return HttpJsonResult::NotFound;
+
+    // The airline for this callsign — better than the airframe's registered owner.
+    // ident_iata / operator_iata are deliberately not taken: the display prefers
+    // them to the callsign, and "BA117" where the wall has always shown "BAW117"
+    // would be a visible change.
+    JsonFields::fillIfEmpty(out.operator_icao, fr["airline"]["icao"]);
+    if (const char *name = JsonFields::text(fr["airline"]["name"]))
+        out.airline_display_name_full = name;
+
+    // A route needs both ends; one without the other is no use to the display.
+    const char *originIcao = JsonFields::text(fr["origin"]["icao_code"]);
+    const char *destIcao   = JsonFields::text(fr["destination"]["icao_code"]);
+    if (originIcao && destIcao &&
+        out.origin.code_icao.length() == 0 && out.destination.code_icao.length() == 0)
+    {
+        out.origin.code_icao      = originIcao;
+        out.destination.code_icao = destIcao;
+        JsonFields::fillIfEmpty(out.origin.code_iata,      fr["origin"]["iata_code"]);
+        JsonFields::fillIfEmpty(out.destination.code_iata, fr["destination"]["iata_code"]);
+    }
+    return r;
+}
+
+// ---------------------------------------------------------------------------
+bool AdsbdbFetcher::fetchFlightInfo(const String &callsign,
+                                    const String &icao24,
+                                    FlightInfo   &outInfo)
+{
+    outInfo.ident = callsign;
+    bool answered = false;       // any lookup got a definitive reply (200 or 404)
+
+    // Aircraft before route, so the airframe's operator code outranks the route's
+    // airline (as it does for hexdb) while the route's airline name outranks the
+    // registered owner.
+    if (icao24.length() > 0 &&
+        lookupAircraft(icao24, outInfo) != HttpJsonResult::Failed)
+        answered = true;
+    if (callsign.length() > 0 &&
+        lookupRoute(callsign, outInfo) != HttpJsonResult::Failed)
+        answered = true;
+
+    const bool adsbdbRoute    = outInfo.origin.code_icao.length() > 0 &&
+                                outInfo.destination.code_icao.length() > 0;
+    const bool adsbdbAircraft = outInfo.aircraft_code.length() > 0;
+
+    // ── hexdb.io, for the fields adsbdb did not supply ──────────────────────
+    ++_flights;
+    bool triedHexdbRoute = false, triedHexdbAircraft = false;
+
+    if (!adsbdbRoute && callsign.length() > 0)
+    {
+        triedHexdbRoute = true;
+        ++_routeFallbacks;
+        if (_hexdb.lookupRoute(callsign, outInfo) != HttpJsonResult::Failed)
+            answered = true;
+    }
+    if ((!adsbdbAircraft || outInfo.registration.length() == 0) && icao24.length() > 0)
+    {
+        triedHexdbAircraft = true;
+        ++_aircraftFallbacks;
+        if (_hexdb.lookupAircraft(icao24, outInfo) != HttpJsonResult::Failed)
+            answered = true;
+    }
+
+    // Nothing but the callsign to go on for the operator: its letter prefix.
+    if (outInfo.operator_icao.length() == 0)
+    {
+        const String prefix = HexDbFetcher::airlinePrefix(callsign);
+        if (prefix.length())
+        {
+            outInfo.operator_icao = prefix;
+            Log.printf("AdsbdbFetcher: callsign %s → ICAO airline code %s\n",
+                       callsign.c_str(), prefix.c_str());
+        }
+    }
+
+    // Which source supplied what: a field adsbdb missed and hexdb then filled is
+    // "hexdb"; one that neither had is "none".
+    const bool haveRoute    = outInfo.origin.code_icao.length() > 0 &&
+                              outInfo.destination.code_icao.length() > 0;
+    const bool haveAircraft = outInfo.aircraft_code.length() > 0;
+    const char *routeSrc    = adsbdbRoute    ? "adsbdb" : haveRoute    ? "hexdb" : "none";
+    const char *aircraftSrc = adsbdbAircraft ? "adsbdb" : haveAircraft ? "hexdb" : "none";
+
+    Log.printf("AdsbdbFetcher: %s  %s→%s  reg=%s type=%s op=%s  [route:%s aircraft:%s]\n",
+               callsign.c_str(),
+               outInfo.origin.code_iata.length()      ? outInfo.origin.code_iata.c_str()
+                                                      : outInfo.origin.code_icao.c_str(),
+               outInfo.destination.code_iata.length() ? outInfo.destination.code_iata.c_str()
+                                                      : outInfo.destination.code_icao.c_str(),
+               outInfo.registration.c_str(),
+               outInfo.aircraft_code.c_str(),
+               outInfo.operator_icao.c_str(),
+               routeSrc, aircraftSrc);
+
+    if (triedHexdbRoute || triedHexdbAircraft)
+        Log.printf("AdsbdbFetcher: hexdb fallback used for %s%s%s — totals since boot: "
+                   "route %u/%u, aircraft %u/%u flights\n",
+                   triedHexdbRoute    ? "route" : "",
+                   (triedHexdbRoute && triedHexdbAircraft) ? " + " : "",
+                   triedHexdbAircraft ? "aircraft" : "",
+                   (unsigned)_routeFallbacks, (unsigned)_flights,
+                   (unsigned)_aircraftFallbacks, (unsigned)_flights);
+
+    return answered;
+}
