@@ -7,3 +7,4 @@
 - [ ] **5. Show the current local time instead of "no flights found" by default**
 - [ ] **6. Create an offline static table for airline data**
 - [ ] **7. Add a visible scale identifier to the radar image, in the smallest text possible**
+- [ ] **8. Add adsb.fi as a keyless fallback position source, behind adsb.lol**
