@@ -16,6 +16,15 @@ namespace TimingConfiguration
     static const uint32_t AEROAPI_TIMEOUT_MS    =  8000;  // FlightAware AeroAPI
     static const uint32_t OPENSKY_TIMEOUT_MS    = 15000;  // OpenSky OAuth token + state vectors
     static const uint32_t ENRICHMENT_TIMEOUT_MS =  8000;  // adsbdb, hexdb.io and the FlightWall CDN (HttpJson)
+    static const uint32_t ADSBLOL_TIMEOUT_MS    = 15000;  // adsb.lol position feed: tens of KB over TLS
+    // adsb.lol round-robins across four servers, one of which has been seen accepting the
+    // TCP connection and then never answering the TLS hello, costing the whole handshake
+    // timeout (15 s by default) before the retry.  A healthy fetch, handshake included,
+    // takes 2-6 s on the wall, so give up on a silent server sooner and try again with a
+    // fresh DNS lookup.  Worst case is (retries + 1) x handshake timeout of frozen loop.
+    static const uint32_t ADSBLOL_CONNECT_TIMEOUT_MS      = 3000;
+    static const uint8_t  ADSBLOL_HANDSHAKE_TIMEOUT_SECONDS = 8;
+    static const uint8_t  ADSBLOL_CONNECT_RETRIES         = 2;
 
     // Bound on the TLS handshake itself.  The core's default is 120 s, long enough
     // for an unreachable host to freeze the single-threaded main loop and display.

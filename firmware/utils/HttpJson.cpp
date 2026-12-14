@@ -5,6 +5,7 @@ the notes in HttpJson.h.
 */
 #include "utils/HttpJson.h"
 #include "utils/TelnetLogger.h"
+#include "lwip/dns.h"
 
 String HttpJson::hostOf(const String &url)
 {
@@ -14,11 +15,11 @@ String HttpJson::hostOf(const String &url)
     return (end < 0) ? url.substring(start) : url.substring(start, end);
 }
 
-HttpJsonResult HttpJson::getJson(const String       &url,
-                                 JsonDocument       &doc,
-                                 const JsonDocument *filter,
-                                 CircuitBreaker     *breaker,
-                                 uint32_t            timeoutMs)
+HttpJsonResult HttpJson::getJson(const String          &url,
+                                 JsonDocument          &doc,
+                                 const JsonDocument    *filter,
+                                 CircuitBreaker        *breaker,
+                                 const HttpJsonOptions &opts)
 {
     if (breaker && breaker->isOpen())
     {
@@ -42,11 +43,29 @@ HttpJsonResult HttpJson::getJson(const String       &url,
     const bool   reused = _secure.connected() && host == _lastHost;
     _lastHost = host;
 
-    HttpJsonResult result = attempt(url, doc, filter, timeoutMs);
+    HttpJsonResult result = attempt(url, doc, filter, opts);
     if (result == HttpJsonResult::Failed && _lastStatus < 0 && reused)
     {
         _secure.stop();
-        result = attempt(url, doc, filter, timeoutMs);
+        result = attempt(url, doc, filter, opts);
+    }
+    else
+    {
+        // The connect itself failed.  Look the name up afresh before trying again:
+        // lwIP hands back one address and keeps it for the record's TTL, so a
+        // round-robin host with one dead server would otherwise fail until the entry
+        // expires.  (The core calls dns_gethostbyname() from the user task the same
+        // way, so flushing the cache from here is no less safe.)
+        for (uint8_t i = 0; i < opts.connectRetries &&
+                            result == HttpJsonResult::Failed &&
+                            _lastStatus == HTTPC_ERROR_CONNECTION_REFUSED; ++i)
+        {
+            Log.printf("HttpJson: connect to %s failed — fresh DNS lookup, retry %u/%u\n",
+                       host.c_str(), (unsigned)(i + 1), (unsigned)opts.connectRetries);
+            _secure.stop();
+            dns_clear_cache();
+            result = attempt(url, doc, filter, opts);
+        }
     }
 
     if (breaker)
@@ -65,7 +84,7 @@ HttpJsonResult HttpJson::getJson(const String       &url,
 }
 
 HttpJsonResult HttpJson::attempt(const String &url, JsonDocument &doc,
-                                 const JsonDocument *filter, uint32_t timeoutMs)
+                                 const JsonDocument *filter, const HttpJsonOptions &opts)
 {
     HTTPClient http;
     if (!http.begin(_secure, url))
@@ -75,8 +94,20 @@ HttpJsonResult HttpJson::attempt(const String &url, JsonDocument &doc,
         return HttpJsonResult::Failed;
     }
     http.setReuse(true);
-    http.setTimeout(timeoutMs);
+    // Set on every attempt, not once: it must revert to the default for the next
+    // caller after a request that asked for a shorter one.
+    _secure.setHandshakeTimeout(opts.handshakeTimeoutS
+                                    ? opts.handshakeTimeoutS
+                                    : TimingConfiguration::TLS_HANDSHAKE_TIMEOUT_SECONDS);
+    http.setTimeout(opts.timeoutMs);
+    if (opts.connectTimeoutMs >= 0)
+        http.setConnectTimeout(opts.connectTimeoutMs);
     http.addHeader("Accept", "application/json");
+    // setUserAgent(), not addHeader(): HTTPClient::addHeader() silently discards
+    // User-Agent (it is one of the headers it writes itself), so the request would
+    // go out as "ESP32HTTPClient" with no error and nothing to check.
+    if (opts.userAgent)
+        http.setUserAgent(opts.userAgent);
 
     const int code = http.GET();
     _lastStatus = code;
@@ -89,9 +120,22 @@ HttpJsonResult HttpJson::attempt(const String &url, JsonDocument &doc,
     if (code != 200)
     {
         if (code < 0)
-            Log.printf("HttpJson: %s for %s (max block %u)\n",
-                       HTTPClient::errorToString(code).c_str(), url.c_str(),
-                       (unsigned)ESP.getMaxAllocHeap());
+        {
+            // HTTPClient reports every failed connect — TCP unreachable, DNS, or a
+            // TLS handshake that did not complete — as "connection refused".  Say what
+            // it is, and add mbedTLS's own error when there is one, which is what tells
+            // a handshake failure from an address that simply does not answer.
+            char tls[80] = "";
+            const int tlsErr = _secure.lastError(tls, sizeof(tls));
+            Log.printf("HttpJson: %s for %s (max block %u)",
+                       code == HTTPC_ERROR_CONNECTION_REFUSED
+                           ? "connect failed"
+                           : HTTPClient::errorToString(code).c_str(),
+                       url.c_str(), (unsigned)ESP.getMaxAllocHeap());
+            if (tlsErr != 0)
+                Log.printf(" — TLS error %d: %s", tlsErr, tls);
+            Log.println();
+        }
         else
             Log.printf("HttpJson: HTTP %d for %s\n", code, url.c_str());
         http.end();
