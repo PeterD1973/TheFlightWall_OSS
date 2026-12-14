@@ -5,9 +5,14 @@ this was derived from.
 
 Flow per uncached callsign:
   1. adsbdb aircraft by ICAO24   → registration, type, operator, registered owner
+                                   (skipped when the position feed already supplied the
+                                   registration AND the type — tar1090 and adsb.lol do)
   2. adsbdb route by callsign    → origin/destination (ICAO + IATA), airline
   3. hexdb route / aircraft      → only for a field still empty after 1 and 2
   4. callsign prefix             → operator_icao, if nothing else supplied one
+
+`outInfo` arrives pre-filled with whatever the feed knew; every lookup fills only what
+is still empty, so the feed's values stand.
 
 Lookups are batched by host — both adsbdb calls, then any hexdb ones — because
 HttpJson holds a single connection: interleaving would re-handshake on every call.
@@ -98,10 +103,17 @@ bool AdsbdbFetcher::fetchFlightInfo(const String &callsign,
     outInfo.ident = callsign;
     bool answered = false;       // any lookup got a definitive reply (200 or 404)
 
+    // What the position feed already told us about the airframe.
+    const bool feedType = outInfo.aircraft_code.length() > 0;
+    const bool feedReg  = outInfo.registration.length()  > 0;
+
     // Aircraft before route, so the airframe's operator code outranks the route's
     // airline (as it does for hexdb) while the route's airline name outranks the
-    // registered owner.
-    if (icao24.length() > 0 &&
+    // registered owner.  With both airframe fields already in hand there is nothing
+    // here we need to ask for.  (The operator then comes from the route's airline or
+    // the callsign prefix, which for the flight actually being flown is the better
+    // answer anyway: the airframe's registered operator can be a lessor.)
+    if (icao24.length() > 0 && !(feedType && feedReg) &&
         lookupAircraft(icao24, outInfo) != HttpJsonResult::Failed)
         answered = true;
     if (callsign.length() > 0 &&
@@ -149,7 +161,9 @@ bool AdsbdbFetcher::fetchFlightInfo(const String &callsign,
                               outInfo.destination.code_icao.length() > 0;
     const bool haveAircraft = outInfo.aircraft_code.length() > 0;
     const char *routeSrc    = adsbdbRoute    ? "adsbdb" : haveRoute    ? "hexdb" : "none";
-    const char *aircraftSrc = adsbdbAircraft ? "adsbdb" : haveAircraft ? "hexdb" : "none";
+    const char *aircraftSrc = feedType       ? "feed"
+                            : adsbdbAircraft ? "adsbdb"
+                            : haveAircraft   ? "hexdb" : "none";
 
     Log.printf("AdsbdbFetcher: %s  %s→%s  reg=%s type=%s op=%s  [route:%s aircraft:%s]\n",
                callsign.c_str(),

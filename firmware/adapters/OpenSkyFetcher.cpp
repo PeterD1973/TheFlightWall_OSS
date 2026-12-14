@@ -27,6 +27,11 @@ static const char *oskySec()
         : APIConfiguration::OPENSKY_CLIENT_SECRET;
 }
 
+bool OpenSkyFetcher::hasCredentials() const
+{
+    return strlen(oskyId()) > 0 && strlen(oskySec()) > 0;
+}
+
 static String urlEncodeForm(const String &value)
 {
     String out;

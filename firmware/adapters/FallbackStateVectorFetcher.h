@@ -7,12 +7,12 @@ back to a secondary fetcher.
 A "failure" is defined as the primary returning false (HTTP error, parse error,
 host unconfigured).  A successful response that happens to contain zero aircraft
 within the radius is NOT a failure — the device genuinely sees nothing nearby
-and there is no reason to burden the secondary (OpenSky) unnecessarily.
+and there is no reason to burden the secondary (an internet source) unnecessarily.
 
 Usage:
     static Tar1090Fetcher             g_tar1090;
-    static OpenSkyFetcher             g_openSky;
-    static FallbackStateVectorFetcher g_stateFetcher(&g_tar1090, &g_openSky);
+    static InternetStateFetcher       g_internet(g_openSky, g_adsbLol);
+    static FallbackStateVectorFetcher g_stateFetcher(&g_tar1090, &g_internet);
     g_fetcher = new FlightDataFetcher(&g_stateFetcher, ...);
 */
 
@@ -38,13 +38,13 @@ public:
         }
 
         // Primary unavailable (host not configured, network error, parse failure).
-        Log.println("FallbackStateVectorFetcher: primary unavailable — falling back to OpenSky");
+        Log.println("FallbackStateVectorFetcher: primary unavailable — falling back to the internet source");
         outStateVectors.clear();    // discard any partial results
         _usedFallback = true;
         return _secondary->fetchStateVectors(centerLat, centerLon, radiusKm, outStateVectors);
     }
 
-    /// True when the most recent fetch used the secondary (OpenSky) source.
+    /// True when the most recent fetch used the secondary (internet) source.
     /// main.cpp uses this to select the appropriate fetch interval.
     bool usedFallback() const { return _usedFallback; }
 

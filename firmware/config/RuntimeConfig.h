@@ -15,6 +15,7 @@ Usage:
 
 #include <Arduino.h>
 #include <time.h>
+#include "utils/PositionSource.h"
 
 // Which flight-card layout NeoMatrixDisplay renders.  Stored as a uint8_t
 // rather than a bool so a third view costs nothing in the config plumbing.
@@ -81,6 +82,11 @@ struct RuntimeConfig
     char     opensky_client_secret[64];
     char     aeroapi_key[64];
 
+    // Internet position source, used when no local tar1090 receiver answers.
+    // PositionSource: 0 = adsb.lol (default), 1 = OpenSky.  The other is the fallback
+    // when it has credentials.  Read every fetch, so a change applies at once.
+    uint8_t  position_source;
+
     // Route lookup source priority
     // false (default): adsbdb (+ hexdb for its gaps) → AeroAPI → OpenSky
     // true:            OpenSky → AeroAPI → adsbdb (+ hexdb)  (useful when adsbdb is rate-limited)
@@ -96,7 +102,7 @@ struct RuntimeConfig
     bool     show_ga;                       // general aviation, private, unidentified
 
     // Timing
-    uint32_t fetch_interval_seconds;        // used when falling back to OpenSky
+    uint32_t fetch_interval_seconds;        // used when an online source (OpenSky / adsb.lol) is active
     uint32_t local_fetch_interval_seconds;  // used when local ADS-B is the active source
     uint32_t display_cycle_seconds;
     uint32_t aeroapi_cache_ttl_seconds;

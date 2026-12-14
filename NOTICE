@@ -11,6 +11,8 @@ Apache License, Version 2.0 (see LICENSE):
     firmware/adapters/AdsbdbFetcher.h, .cpp   adsbdb.com enrichment
     firmware/utils/HttpJson.h, .cpp           shared HTTPS + JSON client
     firmware/utils/RouteUtils.h               multi-leg route parsing (parseFirstLeg)
+    firmware/adapters/AdsbLolFetcher.h, .cpp  adsb.lol position source
+    firmware/utils/ReadsbFeed.h               readsb row reader and adsb.lol field filter
 
 The wider project descends from TheFlightWall_OSS by AxisNimble
 (https://github.com/AxisNimble/TheFlightWall_OSS) via the "biohead" fork; see the

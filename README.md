@@ -20,6 +20,9 @@ This fork contains the following enhancements:
 7) A radar view plotting every aircraft in range on a plan-position scope.
 8) [adsbdb.com](https://www.adsbdb.com) as the primary free enrichment source, with hexdb.io
    filling whatever it lacks (see *Flight enrichment sources* below).
+9) [adsb.lol](https://adsb.lol) as a keyless alternative to OpenSky for aircraft positions, chosen
+   selectable on the web page, and the default (see *Position sources* below), and aircraft on the
+   ground are never shown.
 
 The original project has an official product available:
 
@@ -43,8 +46,25 @@ Firmware built with PlatformIO / Arduino framework, targeting the `wemos_d1_mini
 ### Data API Keys
 
 The data for this project consists of two main data sources:
-1. Core public [ADS-B](https://en.wikipedia.org/wiki/Automatic_Dependent_Surveillance%E2%80%93Broadcast) data for flight positions and callsigns - using [OpenSky](https://opensky-network.org) 
+1. Core public [ADS-B](https://en.wikipedia.org/wiki/Automatic_Dependent_Surveillance%E2%80%93Broadcast) data for flight positions and callsigns - from your own tar1090 receiver if you have one, otherwise [OpenSky](https://opensky-network.org) or [adsb.lol](https://adsb.lol) 
 2. Flight information lookup - aircraft, airline, and route (origin/destination airport). This is typically the hardest / most expensive information to find. Using [adsbdb.com](https://www.adsbdb.com) (FREE, primary), [hexdb.io](https://hexdb.io) (FREE, fills the gaps adsbdb leaves) and [FlightAware AeroAPI](https://flightaware.com/aeroapi) (PAID, last resort). adsbdb and hexdb.io need no API key.
+
+### Position sources
+
+Where the aircraft positions come from, in order:
+
+1. **Your own tar1090 / readsb receiver**, if its host is set on the config page. Fastest, and the only source that carries the aircraft database's military flag.
+2. **An internet source**, chosen by *Internet position source* on the config page, which takes effect on the next fetch with no restart:
+   - **adsb.lol** (the default) — a community aggregator with an open API; no account or key.
+   - **OpenSky** — needs a client id and secret.
+
+   The one you choose is tried first and the other is the fallback if it fails, except that OpenSky is never tried without credentials (it cannot work), so with adsb.lol chosen and no OpenSky credentials there is no fallback. The log says what is in use and what backs it up. A setting saved by an earlier build keeps its meaning, except that "automatic" is gone and now means adsb.lol.
+
+adsb.lol's name resolves to four servers in rotation, and one of them has been seen not answering at all, so roughly one lookup in four would land on it. A failed connect is therefore retried up to twice with a fresh DNS lookup, and the log shows each retry (`connect to api.adsb.lol failed — fresh DNS lookup, retry 1/2`). The bad server accepts the connection and then never answers the TLS hello, so the handshake is cut off after 8 s for this feed (the default is 15 s). A bad draw costs about 8 s before the retry succeeds, and three in a row about 24 s. If the retries are exhausted the fetch counts as one failure.
+
+adsb.lol returns each aircraft's registration and type along with its position, as tar1090 does, so for those flights the enrichment step skips the matching lookups (see below). Its rows have no military flag, so with adsb.lol or OpenSky military detection relies on the address and callsign tables described under *Military and GA traffic*.
+
+**Aircraft on the ground are never shown**, on the cards or the radar, whatever the minimum-altitude setting. readsb-format feeds (tar1090 and adsb.lol) report such an aircraft's altitude as the string `"ground"`, which reads as a number as 0 ft; each source now recognises it, and `FlightDataFetcher` drops anything marked on the ground as a final check for every source.
 
 ### Flight enrichment sources
 
@@ -57,7 +77,7 @@ Each airline flight is looked up once and the answer cached (30 minutes by defau
 
 Ticking *Prioritise OpenSky for route lookup* in the web UI (it takes effect after a restart) reverses the order (OpenSky → AeroAPI → adsbdb/hexdb). What reaches the display is unchanged by the choice of source: the same fields, in the same formats and units, with the flight shown by its callsign as before.
 
-Each lookup logs which source supplied the route and the aircraft (`[route:adsbdb aircraft:hexdb]`), and when hexdb was used, the running fallback counts since boot, so you can see the real rate on your own wall. A source that fails three times in a row is paused for a minute; an "unknown flight" answer (HTTP 404) is not a failure and does not count towards that.
+If the position feed already supplied an aircraft's registration **and** type (tar1090 and adsb.lol usually do), the aircraft lookup is skipped for that flight and the feed's values are used; if it supplied only one, the lookup still runs for the other. The airframe's registered operator is then not fetched, so the airline comes from the route lookup or the callsign prefix instead. Each lookup logs which source supplied the route and the aircraft (`[route:adsbdb aircraft:hexdb]`, or `aircraft:feed`), and when hexdb was used, the running fallback counts since boot, so you can see the real rate on your own wall. A source that fails three times in a row is paused for a minute; an "unknown flight" answer (HTTP 404) is not a failure and does not count towards that.
 
 ### Setting up OpenSky
 1. Register for an [OpenSky](https://opensky-network.org/) account
@@ -149,7 +169,7 @@ main.cpp
 
 ### Data flow (each fetch cycle)
 
-1. `FallbackStateVectorFetcher` fetches nearby aircraft positions — local ADS-B first, OpenSky if unavailable.
+1. `FallbackStateVectorFetcher` fetches nearby aircraft positions — local ADS-B first, then the internet source chosen in the config (OpenSky or adsb.lol).
 2. `FlightDataFetcher` enriches each callsign: adsbdb (then hexdb.io, AeroAPI, OpenSky) for route/airline/aircraft, FlightWall CDN for human-readable aircraft names, `AirportNameStore` for airport names, `LocalLogoStore` for the airline logo bitmap.  Results are cached in RAM (default 30 min) to minimise API calls.
 3. `NeoMatrixDisplay` cycles through the enriched `FlightInfo` list, rendering one card per `display_cycle_seconds`.
 
@@ -173,6 +193,8 @@ All settings in the header files serve as **compile-time defaults**. On first bo
 ### Adapters (data in)
 - **`Tar1090Fetcher`** — HTTP GET `/tar1090/data/aircraft.json` from a local ADS-B receiver; parses position, registration (`r`), and aircraft type (`t`). Returns `false` when the host is not configured, triggering fallback.
 - **`OpenSkyFetcher`** — OAuth2 token fetch + `states/all` query filtered to a bounding box; parses the state vector array.
+- **`AdsbLolFetcher`** — adsb.lol `/v2/lat/{lat}/lon/{lon}/dist/{nm}`; streams the reply through a field filter (a busy reply is tens of KB), converts to the SI units `StateVector` uses, and carries registration and type from the feed. Derived from [chaim354/TheFlightWall_OSS](https://github.com/chaim354/TheFlightWall_OSS).
+- **`InternetStateFetcher`** — Picks OpenSky or adsb.lol each fetch from the *Internet position source* setting, and falls back to the other when it can work.
 - **`FallbackStateVectorFetcher`** — Wraps primary + secondary fetcher; tracks which source was used last cycle so `main.cpp` can apply the appropriate fetch interval.
 - **`AdsbdbFetcher`** — Primary enrichment. adsbdb.com `/v0/callsign/{callsign}` for route and airline, `/v0/aircraft/{icao24}` for registration, type and operator; calls `HexDbFetcher` for any field it did not get. Derived from [chaim354/TheFlightWall_OSS](https://github.com/chaim354/TheFlightWall_OSS).
 - **`HexDbFetcher`** — hexdb.io aircraft and route lookups, with a bounded airport ICAO→IATA cache. The fallback behind `AdsbdbFetcher`, and a complete fetcher in its own right when OpenSky has priority.
@@ -191,7 +213,7 @@ All settings in the header files serve as **compile-time defaults**. On first bo
 ### Utils
 - **`WebConfig`** — Single-file HTTP server (no external web framework). Serves the config/log UI, handles `GET /api/config` and `POST /api/config`, streams the serial log via `GET /api/log`.
 - **`WifiProvisioner`** — Captive-portal AP for first-boot WiFi setup. Saves credentials to NVS.
-- **`HttpJson`** — One shared HTTPS+JSON client for adsbdb, hexdb.io and the CDN name lookups, so only one TLS session (about 40 KB of mbedTLS buffers) is ever live on the enrichment path. Streams the response into ArduinoJson through a field filter, bounds the TLS handshake at 15 s, and is closed at the end of each fetch pass. Derived from the same upstream project.
+- **`HttpJson`** — One shared HTTPS+JSON client for adsb.lol, adsbdb, hexdb.io and the CDN name lookups, so only one TLS session (about 40 KB of mbedTLS buffers) is ever live on this path. Streams the response into ArduinoJson through a field filter, bounds the TLS handshake at 15 s, and is closed at the end of each fetch pass. Derived from the same upstream project.
 - **`CircuitBreaker`** — Pauses a source for a minute after three consecutive failures.
 - **`TelnetLogger`** — `Log.print/printf` wrapper; output appears on the serial monitor and in the web UI log pane simultaneously.
 
@@ -223,7 +245,7 @@ The Web Interface allows a variety of options to be set, shows an approximation 
  - Panel Colour Order: leave on RGB unless colours come out wrong. HUB75 panels do not all wire their red, green and blue data lines in the same order, and a mismatch leaves white text looking correct (R=G=B is unaffected by any swap) while turning every other colour into something else — a BGR panel renders blue as orange, and an RBG panel turns red logos green. If RGB is wrong, try **RBG** first: that is the ordering that has turned up in practice on a replacement P2 panel. The quickest way to identify a panel is a flight with no logo — the fallback aircraft icon is drawn blue, so whatever colour it actually comes out tells you how the panel is wired.
  - Enable Night Dimming: When brightness set to 0, no API calls are made
  - Fetch Interval Local: Tar1090 updates can update the current flight details (Speed, heading etc)
- - Fetch Interval OpenSky
+ - Fetch Interval online services: how often to poll OpenSky or adsb.lol when there is no local receiver
  - Display Cycle: How long to show a flight on screen (when showing all in range)
  - Cache timeouts
  - API keys
@@ -317,7 +339,7 @@ The firmware can be built and uploaded to the ESP32 using [PlatformIO](https://p
 
 ## Tests
 
-The Arduino-free parts of the enrichment path (route parsing and the JSON field filters, checked against real adsbdb and hexdb.io responses) have host-side tests that need no hardware:
+The Arduino-free parts of the data path (route parsing, the JSON field filters and the readsb row reader, checked against real adsbdb, hexdb.io and adsb.lol responses, plus the position-source selection rule) have host-side tests that need no hardware:
 
 ```
 cd firmware
@@ -326,6 +348,6 @@ pio test -e native
 
 ## Credits
 
-The adsbdb.com enrichment, the shared HTTPS+JSON client (`HttpJson`) and the multi-leg route parser (`RouteUtils`) are derived from **[TheFlightWall_OSS](https://github.com/chaim354/TheFlightWall_OSS) by Charles Schwartz (chaim354)**, used under the Apache License 2.0. Each derived file carries a notice saying what was changed; see also [NOTICE](NOTICE).
+The adsbdb.com enrichment, the adsb.lol position source, the shared HTTPS+JSON client (`HttpJson`) and the multi-leg route parser (`RouteUtils`) are derived from **[TheFlightWall_OSS](https://github.com/chaim354/TheFlightWall_OSS) by Charles Schwartz (chaim354)**, used under the Apache License 2.0. Each derived file carries a notice saying what was changed; see also [NOTICE](NOTICE).
 
-This project descends from the original [TheFlightWall](https://github.com/AxisNimble/TheFlightWall_OSS) by AxisNimble, through the biohead fork. Data comes from [adsbdb.com](https://www.adsbdb.com), [hexdb.io](https://hexdb.io), [OpenSky Network](https://opensky-network.org), [FlightAware AeroAPI](https://flightaware.com/aeroapi) and, for owner names, [celebplanes.com](https://www.celebplanes.com).
+This project descends from the original [TheFlightWall](https://github.com/AxisNimble/TheFlightWall_OSS) by AxisNimble, through the biohead fork. Data comes from [adsb.lol](https://adsb.lol), [adsbdb.com](https://www.adsbdb.com), [hexdb.io](https://hexdb.io), [OpenSky Network](https://opensky-network.org), [FlightAware AeroAPI](https://flightaware.com/aeroapi) and, for owner names, [celebplanes.com](https://www.celebplanes.com).

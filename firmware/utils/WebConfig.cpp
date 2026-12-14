@@ -247,6 +247,7 @@ void WebConfig::handleGetConfig(WiFiClient &c)
     doc["opensky_client_id"]     = String(g_config.opensky_client_id);
     doc["opensky_client_secret"] = (strlen(g_config.opensky_client_secret) > 0) ? "***" : "";
     doc["opensky_priority"]      = g_config.opensky_priority;
+    doc["position_source"]       = g_config.position_source;
     doc["aeroapi_key"]           = (strlen(g_config.aeroapi_key)           > 0) ? "***" : "";
 
     String out;
@@ -318,6 +319,12 @@ void WebConfig::handlePostConfig(WiFiClient &c, const Req &r)
     g_config.utc_offset_minutes    = doc["utc_offset_minutes"]    | g_config.utc_offset_minutes;
 
     g_config.opensky_priority              = doc["opensky_priority"]              | g_config.opensky_priority;
+    {
+        // Clamp to a known source so a bad value cannot leave the wall with none.
+        const int src = doc["position_source"] | (int)g_config.position_source;
+        g_config.position_source = (src == POSITION_SOURCE_OPENSKY) ? POSITION_SOURCE_OPENSKY
+                                                                    : POSITION_SOURCE_ADSBLOL;
+    }
 
     g_config.fetch_interval_seconds        = doc["fetch_interval_seconds"]        | g_config.fetch_interval_seconds;
     g_config.local_fetch_interval_seconds  = doc["local_fetch_interval_seconds"]  | g_config.local_fetch_interval_seconds;
@@ -576,6 +583,11 @@ const char kHtmlPage[] =
 "<h2>Local ADS-B</h2>"
 "<div class=\"f\"><label>tar1090 host (IP or hostname, blank = OpenSky only)</label>"
 "<input id=\"tar1090_host\" autocomplete=\"off\" spellcheck=\"false\" placeholder=\"e.g. 192.168.1.10\"></div>"
+"<div class=\"f\"><label>Internet position source <small>(used when there is no local receiver, or it does not answer; the other is the fallback)</small></label>"
+"<select id=\"position_source\">"
+"<option value=\"0\">adsb.lol (no key needed)</option>"
+"<option value=\"1\">OpenSky (needs credentials)</option>"
+"</select></div>"
 "<h2>Location</h2>"
 "<div class=\"r2\">"
 "<div class=\"f\"><label>Latitude</label><input type=\"number\" step=\"any\" id=\"center_lat\"></div>"
@@ -639,7 +651,7 @@ const char kHtmlPage[] =
 "<h2>Timing</h2>"
 "<div class=\"r2\">"
 "<div class=\"f\"><label>Fetch interval &mdash; local ADS-B (s)</label><input type=\"number\" min=\"1\" id=\"local_fetch_interval_seconds\"></div>"
-"<div class=\"f\"><label>Fetch interval &mdash; OpenSky fallback (s)</label><input type=\"number\" min=\"30\" id=\"fetch_interval_seconds\"></div>"
+"<div class=\"f\"><label>Fetch interval &mdash; online services (s)</label><input type=\"number\" min=\"10\" id=\"fetch_interval_seconds\"></div>"
 "</div>"
 "<div class=\"r2\">"
 "<div class=\"f\"><label>Display cycle (s)</label><input type=\"number\" min=\"1\" id=\"display_cycle_seconds\"></div>"
@@ -705,7 +717,7 @@ const char kHtmlPage[] =
 "['display_brightness','text_color_r','text_color_g','text_color_b',"
 "'fetch_interval_seconds','local_fetch_interval_seconds','display_cycle_seconds',"
 "'aeroapi_cache_ttl_seconds','aeroapi_fail_cache_ttl_seconds',"
-"'night_brightness','panel_color_order'].forEach(function(k){d[k]=parseInt(document.getElementById(k).value);});"
+"'night_brightness','panel_color_order','position_source'].forEach(function(k){d[k]=parseInt(document.getElementById(k).value);});"
 "['display_nearest_only','show_military','show_ga','display_border','show_flight_number_with_logo',"
 "'show_aircraft_type','show_aircraft_registration','swap_aircraft_type_reg',"
 "'display_flip','night_mode_enabled','opensky_priority'].forEach(function(k){d[k]=document.getElementById(k).checked;});"

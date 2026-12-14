@@ -22,6 +22,10 @@ public:
 
     bool ensureAuthenticated(bool forceRefresh = false);
 
+    // True when a client id and secret are available, from the web config or the
+    // compile-time constants.  Without them this source cannot be used at all.
+    bool hasCredentials() const;
+
     // Query the OpenSky flights endpoint for the most recent flight by ICAO24
     // hex address.  Fills outOriginIcao and outDestIcao with 4-char ICAO airport
     // codes when found.  Requires NTP to be synced and OAuth credentials set.

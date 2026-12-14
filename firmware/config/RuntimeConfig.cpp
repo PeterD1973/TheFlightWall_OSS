@@ -57,6 +57,7 @@ static void applyDefaults(RuntimeConfig &c)
     c.aeroapi_key[sizeof(c.aeroapi_key) - 1] = '\0';
 
     c.opensky_priority               = false;
+    c.position_source                = POSITION_SOURCE_ADSBLOL;
     c.min_altitude_ft                = 100;
     c.show_military                  = false;
     c.show_ga                        = false;
@@ -111,6 +112,9 @@ void loadConfig()
     g_config.utc_offset_minutes     = p.getInt("utc_off",  g_config.utc_offset_minutes);
 
     g_config.opensky_priority              = p.getBool("osky_pri",  g_config.opensky_priority);
+    g_config.position_source               = (uint8_t)p.getUInt("pos_src", g_config.position_source);
+    if (g_config.position_source > POSITION_SOURCE_OPENSKY)
+        g_config.position_source = POSITION_SOURCE_ADSBLOL;
     g_config.min_altitude_ft               = p.getInt("min_alt",   g_config.min_altitude_ft);
     g_config.show_military                 = p.getBool("show_mil", g_config.show_military);
     g_config.show_ga                       = p.getBool("show_ga",  g_config.show_ga);
@@ -179,6 +183,7 @@ void saveConfig()
     p.putInt("utc_off",   g_config.utc_offset_minutes);
 
     p.putBool("osky_pri",  g_config.opensky_priority);
+    p.putUInt("pos_src",   g_config.position_source);
     p.putInt("min_alt",    g_config.min_altitude_ft);
     p.putBool("show_mil",  g_config.show_military);
     p.putBool("show_ga",   g_config.show_ga);

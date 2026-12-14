@@ -153,7 +153,9 @@ bool HexDbFetcher::fetchFlightInfo(const String &callsign,
     bool answered = false;       // any lookup got a definitive reply (200 or 404)
 
     // ── 1. Aircraft static data via ICAO24 hex address ───────────────────────
+    // Skipped when the position feed already supplied the registration and type.
     if (icao24.length() > 0 &&
+        !(outInfo.aircraft_code.length() > 0 && outInfo.registration.length() > 0) &&
         lookupAircraft(icao24, outInfo) != HttpJsonResult::Failed)
         answered = true;
 

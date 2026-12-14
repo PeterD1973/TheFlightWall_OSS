@@ -2,7 +2,8 @@
 Purpose: Fetch ADS-B state vectors from a local tar1090 receiver over HTTP.
 Responsibilities:
 - GET http://<g_config.tar1090_host>/tar1090/data/aircraft.json
-- Discard stale entries (seen_pos > 30 s) and entries without a position fix.
+- Discard stale entries (seen_pos > 30 s), entries without a position fix, and
+  aircraft on the ground (alt_baro is the string "ground" — see utils/ReadsbFeed.h).
 - Filter to radius, compute distance/bearing, fill StateVector vector.
 - Convert tar1090 native units (ft, kts, ft/min) to StateVector SI convention.
 Returns false (signals fallback) if host is unconfigured or the request fails.
@@ -11,6 +12,7 @@ Returns false (signals fallback) if host is unconfigured or the request fails.
 #include "config/RuntimeConfig.h"
 #include "config/TimingConfiguration.h"
 #include "config/APIConfiguration.h"
+#include "utils/ReadsbFeed.h"
 #include "utils/TelnetLogger.h"
 
 bool Tar1090Fetcher::fetchStateVectors(double centerLat,
@@ -70,10 +72,21 @@ bool Tar1090Fetcher::fetchStateVectors(double centerLat,
         return false;
     }
 
-    int tracked = 0, inRadius = 0;
+    int tracked = 0, grounded = 0, inRadius = 0;
     for (JsonObject a : aircraft)
     {
         ++tracked;
+
+        // alt_baro is the STRING "ground" for an aircraft on the surface.  Read as a
+        // number that is 0 ft, and the minimum-altitude test below could not compare
+        // it at all, so grounded aircraft used to pass straight through.  Never wanted.
+        bool ground = false;
+        const double altFt = Readsb::altitudeFeet(a["alt_baro"], ground);
+        if (ground || (a["on_ground"] | false))
+        {
+            ++grounded;
+            continue;
+        }
 
         // Discard entries with stale position (> 30 s since last position fix)
         float seenPos = a["seen_pos"] | 999.0f;
@@ -90,12 +103,9 @@ bool Tar1090Fetcher::fetchStateVectors(double centerLat,
         if (dist > radiusKm)
             continue;
 
-        if (g_config.min_altitude_ft >= 0)
-        {
-            float altFt = a["alt_baro"] | -1.0f;
-            if (altFt >= 0 && altFt < (float)g_config.min_altitude_ft)
-                continue;
-        }
+        if (g_config.min_altitude_ft >= 0 && !isnan(altFt) &&
+            altFt < (double)g_config.min_altitude_ft)
+            continue;
 
         ++inRadius;
 
@@ -122,13 +132,13 @@ bool Tar1090Fetcher::fetchStateVectors(double centerLat,
 
         s.lat       = lat;
         s.lon       = lon;
-        s.on_ground = a["on_ground"] | false;
+        s.on_ground = false;        // grounded aircraft were skipped above
 
         // tar1090 native units → StateVector SI units (matches OpenSky convention).
         // FlightDataFetcher converts back to imperial for display, so we must
         // normalise here rather than passing raw tar1090 values.
-        if (!a["alt_baro"].isNull())
-            s.baro_altitude = a["alt_baro"].as<double>() / 3.28084;   // ft  → m
+        if (!isnan(altFt))
+            s.baro_altitude = altFt / 3.28084;                          // ft  → m
         if (!a["gs"].isNull())
             s.velocity      = a["gs"].as<double>()       / 1.94384;   // kts → m/s
         if (!a["track"].isNull())
@@ -142,7 +152,7 @@ bool Tar1090Fetcher::fetchStateVectors(double centerLat,
         outStateVectors.push_back(s);
     }
 
-    Log.printf("Tar1090Fetcher: %d tracked, %d within %.0f km\n",
-               tracked, inRadius, radiusKm);
+    Log.printf("Tar1090Fetcher: %d tracked, %d on the ground (skipped), %d within %.0f km\n",
+               tracked, grounded, inRadius, radiusKm);
     return true;
 }

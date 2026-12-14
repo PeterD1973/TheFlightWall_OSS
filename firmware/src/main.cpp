@@ -12,6 +12,8 @@ Configuration: UserConfiguration (location/filters/colors), TimingConfiguration 
 #include <WiFiClientSecure.h>
 #include "config/WiFiConfiguration.h"
 #include "adapters/OpenSkyFetcher.h"
+#include "adapters/AdsbLolFetcher.h"
+#include "adapters/InternetStateFetcher.h"
 #include "adapters/Tar1090Fetcher.h"
 #include "adapters/FallbackStateVectorFetcher.h"
 #include "adapters/AeroAPIFetcher.h"
@@ -32,12 +34,16 @@ Configuration: UserConfiguration (location/filters/colors), TimingConfiguration 
 #include "utils/WifiProvisioner.h"
 #include "config/RuntimeConfig.h"
 
-static OpenSkyFetcher             g_openSky;
-static Tar1090Fetcher             g_tar1090;
-static FallbackStateVectorFetcher g_stateFetcher(&g_tar1090, &g_openSky);
-// One HTTPS client shared by adsbdb, hexdb.io and the CDN name lookups, so only a
-// single TLS session (~40 KB of mbedTLS buffers) is ever live on the enrichment path.
+// One HTTPS client shared by adsb.lol, adsbdb, hexdb.io and the CDN name lookups, so
+// only a single TLS session (~40 KB of mbedTLS buffers) is ever live on this path.
 static HttpJson                   g_http;
+static OpenSkyFetcher             g_openSky;
+static AdsbLolFetcher             g_adsbLol(g_http);
+static Tar1090Fetcher             g_tar1090;
+// Positions: local tar1090 first, else the internet source chosen in the config
+// (OpenSky or adsb.lol — see InternetStateFetcher).
+static InternetStateFetcher       g_internetState(g_openSky, g_adsbLol);
+static FallbackStateVectorFetcher g_stateFetcher(&g_tar1090, &g_internetState);
 static HexDbFetcher               g_hexDb(g_http);
 static AdsbdbFetcher              g_adsbdb(g_http, g_hexDb);
 static AeroAPIFetcher             g_aeroApi;
@@ -410,7 +416,7 @@ void loop()
         size_t enriched = g_fetcher->fetchFlights(g_states, g_flights);
         g_display.invalidate();
 
-        Log.printf("OpenSky state vectors: %d\n", (int)g_states.size());
+        Log.printf("State vectors: %d\n", (int)g_states.size());
         Log.printf("Flights to display: %d\n", (int)enriched);
 
         for (const auto &s : g_states)

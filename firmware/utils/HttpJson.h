@@ -36,17 +36,44 @@ enum class HttpJsonResult : uint8_t
                 // or the breaker is open.  Transient — worth retrying later.
 };
 
+// Per-request settings.  The defaults suit the small enrichment lookups.
+struct HttpJsonOptions
+{
+    // Time allowed for the request and reading the reply.
+    uint32_t    timeoutMs        = TimingConfiguration::ENRICHMENT_TIMEOUT_MS;
+
+    // Time allowed for the TCP connect alone; -1 keeps HTTPClient's default (5 s).
+    int32_t     connectTimeoutMs = -1;
+
+    // Replaces HTTPClient's default "ESP32HTTPClient" — some community APIs
+    // (adsb.lol) ask for an identifiable one with contact details.
+    const char *userAgent        = nullptr;
+
+    // Time allowed for the TLS handshake, in seconds; 0 keeps the default
+    // (TimingConfiguration::TLS_HANDSHAKE_TIMEOUT_SECONDS).  A server that accepts the
+    // TCP connection and then never answers the hello costs this whole timeout, so a
+    // feed that retries wants it short.
+    uint8_t     handshakeTimeoutS = 0;
+
+    // Extra attempts after a failed CONNECT, each preceded by a fresh DNS lookup.
+    // The core resolves a name to a single address and caches it for the record's TTL,
+    // so when a host round-robins across several servers and one is dead, retrying with
+    // the cached address would hit the same dead server every time.  0 = no retry.
+    uint8_t     connectRetries   = 0;
+};
+
 class HttpJson
 {
 public:
     // On Ok, `doc` holds the body (only the fields kept by `filter`, when given).
     // `breaker`, when given, is consulted before the request and updated after it:
-    // Ok and NotFound count as success, Failed as a failure.
-    HttpJsonResult getJson(const String        &url,
-                           JsonDocument        &doc,
-                           const JsonDocument  *filter    = nullptr,
-                           CircuitBreaker      *breaker   = nullptr,
-                           uint32_t             timeoutMs = TimingConfiguration::ENRICHMENT_TIMEOUT_MS);
+    // Ok and NotFound count as success, Failed as a failure — once per call, however
+    // many attempts it took.
+    HttpJsonResult getJson(const String          &url,
+                           JsonDocument          &doc,
+                           const JsonDocument    *filter  = nullptr,
+                           CircuitBreaker        *breaker = nullptr,
+                           const HttpJsonOptions &opts    = HttpJsonOptions());
 
     // Status of the last request: the HTTP code, a negative HTTPClient error for a
     // transport failure, or -1 when the request was skipped.
@@ -62,6 +89,6 @@ private:
     String           _lastHost;       // host of the previous request, for stale-socket detection
 
     HttpJsonResult attempt(const String &url, JsonDocument &doc,
-                           const JsonDocument *filter, uint32_t timeoutMs);
+                           const JsonDocument *filter, const HttpJsonOptions &opts);
     static String  hostOf(const String &url);
 };

@@ -1,0 +1,78 @@
+#pragma once
+/*
+Purpose: The internet position source — adsb.lol or OpenSky — chosen by
+g_config.position_source (utils/PositionSource.h), adsb.lol by default.  It is the
+"secondary" in FallbackStateVectorFetcher, behind the local tar1090 receiver.
+
+The setting is read every fetch, so changing it on the web page takes effect on the
+next cycle with no restart.  The other source is kept as a fallback when the chosen
+one fails — but only if it can work: OpenSky cannot without credentials, so it is
+never tried then, and a wall set to OpenSky with no credentials falls through to
+adsb.lol rather than showing nothing.
+*/
+
+#include "interfaces/BaseStateVectorFetcher.h"
+#include "adapters/OpenSkyFetcher.h"
+#include "adapters/AdsbLolFetcher.h"
+#include "config/RuntimeConfig.h"
+#include "utils/PositionSource.h"
+#include "utils/TelnetLogger.h"
+
+class InternetStateFetcher : public BaseStateVectorFetcher
+{
+public:
+    InternetStateFetcher(OpenSkyFetcher &openSky, AdsbLolFetcher &adsbLol)
+        : _openSky(openSky), _adsbLol(adsbLol) {}
+
+    bool fetchStateVectors(double centerLat,
+                           double centerLon,
+                           double radiusKm,
+                           std::vector<StateVector> &out) override
+    {
+        const bool haveCreds = _openSky.hasCredentials();
+        const PositionSource chosen = resolvePositionSource(g_config.position_source);
+        const PositionSource other  = (chosen == POSITION_SOURCE_OPENSKY)
+                                          ? POSITION_SOURCE_ADSBLOL : POSITION_SOURCE_OPENSKY;
+        const bool otherUsable = (other == POSITION_SOURCE_ADSBLOL) || haveCreds;
+
+        // Say what is in use, and what backs it up, whenever that changes (including the
+        // first fetch) — so the log shows it once rather than every cycle.
+        if (!_logged || chosen != _lastChosen || otherUsable != _lastOtherUsable)
+        {
+            Log.printf("Position source: %s, fallback: %s\n", name(chosen),
+                       otherUsable ? name(other) : "none (OpenSky has no credentials)");
+            _logged = true; _lastChosen = chosen; _lastOtherUsable = otherUsable;
+        }
+
+        if (fetchFrom(chosen, centerLat, centerLon, radiusKm, out))
+            return true;
+
+        // The other source is only worth trying if it can work at all.
+        if (!otherUsable)
+            return false;
+
+        Log.printf("InternetStateFetcher: %s failed — trying %s\n", name(chosen), name(other));
+        out.clear();    // discard any partial results
+        return fetchFrom(other, centerLat, centerLon, radiusKm, out);
+    }
+
+private:
+    OpenSkyFetcher &_openSky;
+    AdsbLolFetcher &_adsbLol;
+    bool            _logged          = false;
+    PositionSource  _lastChosen      = POSITION_SOURCE_ADSBLOL;
+    bool            _lastOtherUsable = false;
+
+    static const char *name(PositionSource s)
+    {
+        return s == POSITION_SOURCE_OPENSKY ? "OpenSky" : "adsb.lol";
+    }
+
+    bool fetchFrom(PositionSource s, double lat, double lon, double km,
+                   std::vector<StateVector> &out)
+    {
+        return (s == POSITION_SOURCE_OPENSKY)
+            ? _openSky.fetchStateVectors(lat, lon, km, out)
+            : _adsbLol.fetchStateVectors(lat, lon, km, out);
+    }
+};
