@@ -91,6 +91,19 @@ size_t FlightDataFetcher::fetchFlights(std::vector<StateVector> &outStates,
     if (!ok)
         return 0;
 
+    // Aircraft on the ground are never shown — not on the cards, not on the radar —
+    // whatever the minimum-altitude setting.  The fetchers already skip the ones they
+    // can see are grounded; this is the one place that guarantees it for every source.
+    {
+        const size_t before = outStates.size();
+        outStates.erase(std::remove_if(outStates.begin(), outStates.end(),
+                            [](const StateVector &s) { return s.on_ground; }),
+                        outStates.end());
+        if (outStates.size() != before)
+            Log.printf("FlightDataFetcher: dropped %u aircraft on the ground\n",
+                       (unsigned)(before - outStates.size()));
+    }
+
     // Evict stale cache entries so RAM doesn't accumulate across long uptimes
     const unsigned long nowMs = millis();
     for (auto it = _flightCache.begin(); it != _flightCache.end(); )
@@ -179,6 +192,14 @@ size_t FlightDataFetcher::fetchFlights(std::vector<StateVector> &outStates,
             // Cache miss — fetch from adsbdb (primary, hexdb filling its gaps) / AeroAPI / OpenSky
             Log.printf("FlightDataFetcher: [%u/%u] fetching %s\n",
                        stateIdx, totalStates, s.callsign.c_str());
+
+            // The position feed already knows the airframe's registration and type
+            // when it carries them (tar1090, adsb.lol): pass them in, and the fetchers
+            // skip the aircraft lookup they would otherwise make for those fields.
+            // They fill only what is still empty, so what the feed said stands.
+            info.registration  = s.registration;
+            info.aircraft_code = s.aircraft_type;
+
             const bool fetchOk = _flightFetcher->fetchFlightInfo(s.callsign, s.icao24, info);
 
             if (info.ident.length() == 0)
@@ -259,8 +280,9 @@ size_t FlightDataFetcher::fetchFlights(std::vector<StateVector> &outStates,
         applyOwner(info);       // after the cache read, so an owner is never cached
 
         // Apply local ADS-B enrichment as fallback — only fills gaps left by
-        // AeroAPI (or when AeroAPI is not configured / unreachable).
-        // AeroAPI values always take priority since they are more authoritative.
+        // the lookups.  Needed even though the feed's values are passed in above: a
+        // source that overwrites them with its own empty answer (AeroAPI), and a
+        // cache hit from before the feed supplied them, both leave a gap here.
         if (info.registration.length() == 0 && s.registration.length() > 0)
             info.registration = s.registration;
         if (info.aircraft_code.length() == 0 && s.aircraft_type.length() > 0)
