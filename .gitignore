@@ -12,3 +12,4 @@ tools/.celebplanes_cache/
 
 # Python bytecode
 __pycache__/
+PR_DESCRIPTION.md
