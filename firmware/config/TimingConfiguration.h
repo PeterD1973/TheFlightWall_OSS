@@ -15,6 +15,11 @@ namespace TimingConfiguration
     static const uint32_t LOCAL_ADSB_TIMEOUT_MS =  5000;  // tar1090 on LAN
     static const uint32_t AEROAPI_TIMEOUT_MS    =  8000;  // FlightAware AeroAPI
     static const uint32_t OPENSKY_TIMEOUT_MS    = 15000;  // OpenSky OAuth token + state vectors
+    static const uint32_t ENRICHMENT_TIMEOUT_MS =  8000;  // adsbdb, hexdb.io and the FlightWall CDN (HttpJson)
+
+    // Bound on the TLS handshake itself.  The core's default is 120 s, long enough
+    // for an unreachable host to freeze the single-threaded main loop and display.
+    static const uint32_t TLS_HANDSHAKE_TIMEOUT_SECONDS = 15;
 
     // Display cycling configuration
     static const uint32_t DISPLAY_CYCLE_SECONDS = 10; // seconds per flight when multiple flights
