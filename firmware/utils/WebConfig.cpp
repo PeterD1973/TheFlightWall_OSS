@@ -347,39 +347,27 @@ void WebConfig::handlePostConfig(WiFiClient &c, const Req &r)
     g_config.aeroapi_cache_ttl_seconds     = doc["aeroapi_cache_ttl_seconds"]      | g_config.aeroapi_cache_ttl_seconds;
     g_config.aeroapi_fail_cache_ttl_seconds = doc["aeroapi_fail_cache_ttl_seconds"] | g_config.aeroapi_fail_cache_ttl_seconds;
 
-    // API keys — only update when the posted value is non-empty and not the
-    // mask sentinel "***".  Empty / absent = keep the current value intact.
-    {
-        const char *v = doc["opensky_client_id"] | "";
-        if (strlen(v) > 0 && strcmp(v, "***") != 0) {
-            strncpy(g_config.opensky_client_id, v, sizeof(g_config.opensky_client_id) - 1);
-            g_config.opensky_client_id[sizeof(g_config.opensky_client_id) - 1] = '\0';
+    // API keys and credentials.  The page always posts these fields: "***" means "unchanged" (it is
+    // what GET /api/config sends for a secret that is set), and anything else replaces the value,
+    // including an empty string, which removes it.  An absent field leaves the value alone.
+    auto setCredential = [&](const char *name, char *dst, size_t dstSize, bool isKey) {
+        if (!doc[name].is<const char *>())
+            return;
+        const char *v = doc[name];
+        if (strcmp(v, "***") == 0)
+            return;
+        if (isKey)
+            sanitizeApiKey(v, dst, dstSize);
+        else
+        {
+            strncpy(dst, v, dstSize - 1);
+            dst[dstSize - 1] = '\0';
         }
-    }
-    {
-        const char *v = doc["opensky_client_secret"] | "";
-        if (strlen(v) > 0 && strcmp(v, "***") != 0) {
-            strncpy(g_config.opensky_client_secret, v, sizeof(g_config.opensky_client_secret) - 1);
-            g_config.opensky_client_secret[sizeof(g_config.opensky_client_secret) - 1] = '\0';
-        }
-    }
-    {
-        const char *v = doc["aeroapi_key"] | "";
-        if (strlen(v) > 0 && strcmp(v, "***") != 0) {
-            strncpy(g_config.aeroapi_key, v, sizeof(g_config.aeroapi_key) - 1);
-            g_config.aeroapi_key[sizeof(g_config.aeroapi_key) - 1] = '\0';
-        }
-    }
-
-    // adsb.lol key: unlike the others, an empty value is a real choice (anonymous
-    // requests), so the page always posts the field and blank clears the key.  "***"
-    // means unchanged, and an absent field leaves the key alone.
-    if (doc["adsblol_key"].is<const char *>())
-    {
-        const char *v = doc["adsblol_key"];
-        if (strcmp(v, "***") != 0)
-            sanitizeApiKey(v, g_config.adsblol_key, sizeof(g_config.adsblol_key));
-    }
+    };
+    setCredential("opensky_client_id",     g_config.opensky_client_id,     sizeof(g_config.opensky_client_id),     false);
+    setCredential("opensky_client_secret", g_config.opensky_client_secret, sizeof(g_config.opensky_client_secret), false);
+    setCredential("aeroapi_key",           g_config.aeroapi_key,           sizeof(g_config.aeroapi_key),           true);
+    setCredential("adsblol_key",           g_config.adsblol_key,           sizeof(g_config.adsblol_key),           true);
 
     applyTimezone();
     saveConfig();
@@ -698,13 +686,14 @@ FW_TIMEZONE_LIST(FW_TZ_OPTION)
 "<div class=\"f\"><label>Fail cache TTL (s)</label><input type=\"number\" min=\"30\" id=\"aeroapi_fail_cache_ttl_seconds\"></div>"
 "</div>"
 "<h2>API Keys</h2>"
+"<div class=\"f\"><small>A saved key shows as dots. Leave it alone to keep it, or empty the box to remove it.</small></div>"
 "<div class=\"f\"><label>OpenSky Client ID</label>"
 "<input id=\"opensky_client_id\" autocomplete=\"off\" spellcheck=\"false\" placeholder=\"From OpenSky developer settings\"></div>"
 "<div class=\"f\"><label>OpenSky Client Secret</label>"
-"<input type=\"password\" id=\"opensky_client_secret\" autocomplete=\"new-password\" placeholder=\"Leave blank to keep current\"></div>"
+"<input type=\"password\" id=\"opensky_client_secret\" autocomplete=\"new-password\" placeholder=\"Not set\"></div>"
 "<label class=\"ck\"><input type=\"checkbox\" id=\"opensky_priority\">Prioritise OpenSky for route lookup (takes effect after restart)</label>"
 "<div class=\"f\"><label>AeroAPI Key</label>"
-"<input type=\"password\" id=\"aeroapi_key\" autocomplete=\"new-password\" placeholder=\"Leave blank to keep current\"></div>"
+"<input type=\"password\" id=\"aeroapi_key\" autocomplete=\"new-password\" placeholder=\"Not set\"></div>"
 "<div class=\"f\"><label>adsb.lol API key <small>(optional; blank = anonymous requests)</small></label>"
 "<input type=\"password\" id=\"adsblol_key\" autocomplete=\"new-password\" spellcheck=\"false\" placeholder=\"Blank = anonymous\"></div>"
 "<div class=\"acts\">"
@@ -743,15 +732,11 @@ FW_TIMEZONE_LIST(FW_TZ_OPTION)
 "var tzs=document.getElementById('tz_select');tzs.value=d.timezone||'UTC0';"
 "if(tzs.value!==(d.timezone||'UTC0'))tzs.value='custom';"
 "tzPick();"
-// Secret fields: if the server returned "***" the key is set but we never
-// echo the actual value.  Clear the field and update the placeholder instead.
-"['opensky_client_secret','aeroapi_key'].forEach(function(k){"
-"var e=document.getElementById(k);if(!e)return;"
-"if(d[k]==='***'){e.value='';e.placeholder='(set - leave blank to keep current)';}"
-"else{e.value='';}"
+// Secret fields: the server sends "***" for one that is set and never the value itself.  The
+// marker stays in the box meaning "unchanged"; emptying the box removes the secret.
+"['opensky_client_secret','aeroapi_key','adsblol_key'].forEach(function(k){"
+"var e=document.getElementById(k);if(e)e.value=d[k]||'';"
 "});"
-// adsb.lol key: "***" stays in the box as the "unchanged" marker; emptying it removes the key.
-"document.getElementById('adsblol_key').value=d.adsblol_key||'';"
 "updateDisp();"
 "});"
 "}"
@@ -779,11 +764,10 @@ FW_TIMEZONE_LIST(FW_TZ_OPTION)
 "d.night_end_minutes=toMin(document.getElementById('night_end_time').value);"
 "var tzv=document.getElementById('tz_select').value;"
 "d.timezone=tzv==='custom'?document.getElementById('timezone').value.trim():tzv;"
-// API keys — only include in POST when the user typed something; blank = keep current.
-"['opensky_client_id','opensky_client_secret','aeroapi_key'].forEach(function(k){"
-"var v=document.getElementById(k).value;if(v.length>0)d[k]=v;"
+// Credentials are always posted: "***" = unchanged, empty = remove.
+"['opensky_client_id','opensky_client_secret','aeroapi_key','adsblol_key'].forEach(function(k){"
+"d[k]=document.getElementById(k).value;"
 "});"
-"d.adsblol_key=document.getElementById('adsblol_key').value;"
 "var s=document.getElementById('st');s.textContent='Saving...';"
 "fetch('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d)})"
 ".then(function(r){return r.json();})"
