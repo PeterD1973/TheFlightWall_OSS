@@ -73,7 +73,9 @@ adsb.lol returns each aircraft's registration and type along with its position, 
 Each airline flight is looked up once and the answer cached (30 minutes by default). The lookups run in this order, and each only fills what the one before it left empty:
 
 1. **adsbdb.com** — route (origin and destination, ICAO and IATA codes), airline, and the aircraft's registration, type and operator. No key.
-2. **hexdb.io** — asked *per field*, only for what adsbdb did not return, so when adsbdb knows a flight hexdb is never contacted. In a sample of live airline traffic adsbdb had the route for about 83% of flights (hexdb 63%) but the aircraft record for only 75% (hexdb 92%), so expect the aircraft fallback to fire for roughly one new flight in six and the route fallback only occasionally.
+2. **hexdb.io** — asked *per field* for the aircraft, only for what adsbdb did not return. In a sample of live airline traffic adsbdb had the route for about 83% of flights (hexdb 63%) but the aircraft record for only 75% (hexdb 92%), so expect the aircraft fallback to fire for roughly one new flight in six. The route is different: hexdb is asked for it on every new flight, so the two can be compared.
+
+**Which route is believed.** adsbdb and hexdb both store one route per callsign, so a callsign flown on a different sector last week shows last week's route today (an adsbdb entry for `LOG28CG` said Manchester to Newquay when the flight was Isle of Man to Manchester; `DAL229` showed Cincinnati for Detroit). On 262 live flights the two sources agreed on 59%, and where they disagreed adsbdb's route did not fit the aircraft's position about ten times as often as hexdb's. So the firmware checks each route against where the aircraft is (`firmware/core/RoutePlausibility.h`): a route fits if the aircraft is near the line between its airports and not flying away from the destination. A route both sources give is used; where they differ, the one that fits wins, and hexdb's if both fit; hexdb's multi-leg rotations (`EGKK-EHAM-EGKK`) are searched for the leg the aircraft is on. A route that fits neither is dropped and the flight shows `No route`. The check needs the airport positions in `airports.bin` and costs one more request per new flight; an airport that is not in the table leaves its route unchecked, as before. Set `kCrossCheckRoutes` to `false` in `AdsbdbFetcher.h` to go back to hexdb only when adsbdb has no route.
 3. **FlightAware AeroAPI** — only when neither has a route, and only if a key is set.
 4. **OpenSky flights endpoint** — only if OpenSky credentials are set.
 
@@ -119,7 +121,7 @@ It requires a source of airline logos - I recommend [Jxck-S's](https://github.co
 
 ### Airport names
 
-Human-readable airport names (e.g. `EGLL` → "London Heathrow") come from a lookup table stored alongside the logos in LittleFS, at `firmware/data/airports.bin`. It covers the 3,973 scheduled-service airports and is binary searched on-device — no network calls, and it works offline. See `firmware/adapters/AirportNameStore` for the file format.
+Human-readable airport names (e.g. `EGLL` → "London Heathrow") come from a lookup table stored alongside the logos in LittleFS, at `firmware/data/airports.bin`. It covers the 3,973 scheduled-service airports plus a short hand-kept list (`tools/data/airport_extras.csv`) of places charters, cargo and business jets use without scheduled service, such as Blackpool and Farnborough, and is binary searched on-device — no network calls, and it works offline. Each record also carries the airport's position (to about 1 km), which is used to check routes (see *Which route is believed* below). See `firmware/adapters/AirportNameStore` for the file format. After updating, run `uploadfs`: the table's format changed (version 2), and an old file is ignored with a log message rather than misread.
 
 The table is checked in, so you only need to regenerate it to pick up new airports:
 
@@ -302,7 +304,7 @@ Until now only airline flights with a known route ever reached the display. The 
 
 Military and GA aircraft are built straight from the ADS-B data. Neither has route data in any source this project uses, so looking them up would only spend the API budget; they cost no extra network calls.
 
-Which of them the cards and the radar detail column describe is controlled by **Show Military Aircraft** and **Show GA / Private Aircraft** in the web UI, both off by default so a fresh install behaves exactly as before. When on, a card for such an aircraft shows its callsign where the airline name would be, and `MIL` (or `PVT` for a known owner) where the route would be. Anything else with no route says `No route`.
+Which of them the cards and the radar detail column describe is controlled by **Show Military Aircraft** and **Show GA / Private Aircraft** in the web UI, both off by default so a fresh install behaves exactly as before. When on, a card for such an aircraft shows its callsign where the airline name would be, and `Military` (or `Private` for a known owner) where the route would be. Anything else with no route says `No route`.
 
 **Airline flights with no route.** An airline flight normally appears once its route is known. If the lookup finishes and finds no complete route (an offshore helicopter on an airline-style callsign, an air ambulance, or an airliner missing from the route database), it follows **Show GA** instead and its card says `No route`. When only one end is known the route reads `LHR-?` or `?-LHR`. A flight whose lookup failed in transit stays hidden until the retry, so a card does not flash `No route` for an airliner whose route is a lookup away.
 
@@ -317,9 +319,9 @@ Other limits: at most 64 aircraft are carried per fetch cycle (the nearest, sinc
 A private jet is easy to spot and hard to identify: no airline, usually no route. If you generate an owner table, the display shows **who owns** an aircraft in place of the airline.
 
 - **It works offline.** A tool on your computer downloads the owner directory from the [celebplanes.com](https://www.celebplanes.com/developers) API and writes `firmware/data/owners.bin`, which is uploaded to the device with the logos and the other tables. The device never contacts celebplanes.com and never holds an API key, and nothing about which aircraft are overhead is sent to anyone. Matching is by transponder address.
-- **What changes on screen.** The owner takes the airline's place on both card views, and the top line of the radar's detail column in place of the callsign (where it is shortened to fit — a two-word name becomes first initial and surname, `T. Swift`, and longer names are truncated). The radar line below it still shows the route, or `PVT` when there is none. The aircraft is drawn **magenta** on the scope.
+- **What changes on screen.** The owner takes the airline's place on both card views, and the top line of the radar's detail column in place of the callsign (where it is shortened to fit — a two-word name becomes first initial and surname, `T. Swift`, and longer names are truncated). The radar line below it still shows the route, or `Private` when there is none. The aircraft is drawn **magenta** on the scope.
 - **Always shown.** An aircraft with a known owner is described whatever Show Military Aircraft and Show GA / Private Aircraft say, and without needing a route.
-- **If it is also military** (an official's government aircraft can be both) it stays red on the scope, and its card says `MIL` where a route would be, while still showing the owner.
+- **If it is also military** (an official's government aircraft can be both) it stays red on the scope, and its card says `Military` where a route would be, while still showing the owner.
 
 To generate the table you need a free celebplanes.com account and API key (every account gets $1 of free credits a month, about 1,200, and no card is needed). Then, with the key in your environment:
 

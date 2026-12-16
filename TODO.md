@@ -9,3 +9,4 @@
 - [ ] **7. Add a visible scale identifier to the radar image, in the smallest text possible**
 - [ ] **8. Add adsb.fi as a keyless fallback position source, behind adsb.lol**
 - [ ] **9. Add FlightRadar24 as an alternative position source** — deferred: an unofficial scrape that breaks its Terms of Service, so opt-in and off by default; using its inline route also needs a reverse IATA-to-ICAO airport table
+- [ ] **10. Pack the airline logos into one file** — each 2 KB logo takes a whole 4 KB LittleFS block, so 172 logos waste about 340 KB and the 1 MB filesystem has only about 45 KB of headroom (a separate 100 KB airport-position table failed to build). One packed file would free most of it

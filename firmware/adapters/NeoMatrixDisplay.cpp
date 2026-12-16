@@ -221,18 +221,18 @@ static String formatRouteShort(const FlightInfo &f)
     const String dest = f.destination.code_iata.length()
                       ? f.destination.code_iata : f.destination.code_icao;
     // "LHR-JFK", or "LHR-?" / "?-JFK" when only one end is known.  Empty when
-    // neither is, so callers can say "No route" (or MIL / PVT) instead.
+    // neither is, so callers can say "No route" (or Military / Private) instead.
     return String(formatRoute(orig.c_str(), dest.c_str()).c_str());
 }
 
-// What stands in for a route that is not there.  "MIL" and "PVT" say more than "No
+// What stands in for a route that is not there.  "Military" and "Private" say more than "No
 // route" does, so they win; military wins over private, since an official's
 // government aircraft can be both.  Anything else — GA, or an airline flight whose
 // route lookup found nothing — is plainly "No route".
 static String noRouteLabel(const FlightInfo &f)
 {
-    if (f.category == FLIGHT_CATEGORY_MILITARY) return String("MIL");
-    if (f.owner.length())                       return String("PVT");
+    if (f.category == FLIGHT_CATEGORY_MILITARY) return String("Military");
+    if (f.owner.length())                       return String("Private");
     return String("No route");
 }
 
@@ -247,7 +247,7 @@ static String fitOwner(const String &owner, int maxChars)
     return owner;
 }
 
-// The route where there is one, otherwise MIL / PVT / "No route", so a card never
+// The route where there is one, otherwise Military / Private / "No route", so a card never
 // leaves a blank where the route would have been.
 static String routeOrCategory(const FlightInfo &f)
 {
@@ -544,7 +544,7 @@ void NeoMatrixDisplay::drawFlightText(int16_t x, int16_t y, int maxW,
     drawTextLineFit(x, y + kLine1OffsetY, line1, maxW, color, 1);
 
     // Line 2: Route IATA/ICAO — size-2 when it fits, size-1 otherwise.  For
-    // traffic with no route this says so instead ("No route", "MIL", "PVT").
+    // traffic with no route this says so instead ("No route", "Military", "Private").
     drawTextLineFit(x, y + kLine2OffsetY, routeOrCategory(f), maxW, color, 2);
 
     // Lines 3 / 3b: aircraft type and registration.
@@ -858,7 +858,7 @@ void NeoMatrixDisplay::drawRadarInfo(const FlightInfo *selected, uint16_t color)
         drawTextLine(kRadarInfoX, kRadarTypeY, truncate(type, 10), color);
 
         // Route completes the identity group: the route where there is one,
-        // otherwise MIL / PVT / "No route".
+        // otherwise Military / Private / "No route".
         drawTextLine(kRadarInfoX, kRadarRouteY, truncate(routeOrCategory(*selected), 10), color);
 
         // Miles and a comma-separated altitude, the same as the card views.

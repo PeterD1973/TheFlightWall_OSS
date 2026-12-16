@@ -324,6 +324,107 @@ void test_generated_aircraft_table_is_well_formed()
     }
 }
 
+// airports.bin is not a name table: version 2 of its own layout, with a position after each
+// name.  Read here so the generator and AirportNameStore cannot drift apart unnoticed.
+struct AirportTable
+{
+    std::vector<uint8_t> bytes;
+    size_t nameLen = 0, recordLen = 0, count = 0;
+    std::string icao(size_t i) const { return std::string((const char *)&bytes[8 + i * recordLen], 4); }
+    std::string name(size_t i) const
+    {
+        const char *p = (const char *)&bytes[8 + i * recordLen + 4];
+        return std::string(p, strnlen(p, nameLen));
+    }
+    void position(size_t i, double &lat, double &lon) const
+    {
+        const uint8_t *p = &bytes[8 + i * recordLen + 4 + nameLen];
+        lat = (int16_t)(p[0] | (p[1] << 8)) / 100.0;
+        lon = (int16_t)(p[2] | (p[3] << 8)) / 100.0;
+    }
+    long find(const char *code) const
+    {
+        for (size_t i = 0; i < count; ++i) if (icao(i) == code) return (long)i;
+        return -1;
+    }
+};
+
+static AirportTable loadAirports()
+{
+    AirportTable t;
+    std::vector<uint8_t> raw;
+    NameTableInfo unused;
+    FILE *f = fopen("data/airports.bin", "rb");
+    if (!f) f = fopen("firmware/data/airports.bin", "rb");
+    TEST_ASSERT_NOT_NULL_MESSAGE(f, "cannot open data/airports.bin");
+    uint8_t buf[4096]; size_t n;
+    while ((n = fread(buf, 1, sizeof buf, f)) > 0) raw.insert(raw.end(), buf, buf + n);
+    fclose(f);
+    TEST_ASSERT_TRUE(raw.size() > 8);
+    TEST_ASSERT_EQUAL_MEMORY("FWAP", raw.data(), 4);
+    TEST_ASSERT_EQUAL_MESSAGE(2, raw[4], "airports.bin version");
+    t.nameLen   = raw[5];
+    t.count     = (size_t)raw[6] | ((size_t)raw[7] << 8);
+    t.recordLen = 4 + t.nameLen + 4;
+    TEST_ASSERT_EQUAL_MESSAGE(8 + t.count * t.recordLen, raw.size(), "airports.bin size");
+    t.bytes = std::move(raw);
+    return t;
+}
+
+void test_generated_airports_table_is_well_formed_with_positions()
+{
+    const AirportTable t = loadAirports();
+    TEST_ASSERT_TRUE(t.count > 3000);
+    std::string prev;
+    for (size_t i = 0; i < t.count; ++i)
+    {
+        const std::string key = t.icao(i);
+        TEST_ASSERT_TRUE_MESSAGE(key > prev, ("not sorted at " + key).c_str());
+        prev = key;
+        TEST_ASSERT_TRUE_MESSAGE(!t.name(i).empty() && printableAscii(t.name(i)), ("bad name for " + key).c_str());
+        double lat, lon;
+        t.position(i, lat, lon);
+        TEST_ASSERT_TRUE_MESSAGE(lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180,
+                                 (key + ": position out of range").c_str());
+        TEST_ASSERT_TRUE_MESSAGE(!(lat == 0 && lon == 0), (key + ": position is 0,0").c_str());
+    }
+}
+
+void test_generated_airports_table_names_the_extras()
+{
+    const AirportTable t = loadAirports();
+    const long i = t.find("EGNH");
+    TEST_ASSERT_TRUE_MESSAGE(i >= 0, "Blackpool (EGNH) is missing");
+    TEST_ASSERT_EQUAL_STRING("Blackpool", t.name((size_t)i).c_str());
+
+    // The local airfields added by hand: Woodvale, White Waltham, Blackbushe, Denham, Booker.
+    const char *const local[] = {"EGOW", "EGLM", "EGLK", "EGLD", "EGTB"};
+    for (const char *icao : local)
+        TEST_ASSERT_TRUE_MESSAGE(t.find(icao) >= 0, icao);
+}
+
+void test_generated_airports_table_positions_spot_checks()
+{
+    const AirportTable t = loadAirports();
+    struct Case { const char *icao; double lat, lon; };
+    // Manchester, Isle of Man, Detroit, Cincinnati, Sydney (negative signs in both axes).
+    const Case cases[] = {
+        {"EGCC", 53.35, -2.28}, {"EGNS", 54.08, -4.62}, {"KDTW", 42.21, -83.35},
+        {"KCVG", 39.05, -84.67}, {"YSSY", -33.95, 151.18},
+        // Blackpool and Farnborough have no scheduled service: they are in tools/data/airport_extras.csv.
+        {"EGNH", 53.77, -3.03}, {"EGLF", 51.28, -0.78},
+    };
+    for (const Case &c : cases)
+    {
+        const long i = t.find(c.icao);
+        TEST_ASSERT_TRUE_MESSAGE(i >= 0, c.icao);
+        double lat, lon;
+        t.position((size_t)i, lat, lon);
+        TEST_ASSERT_DOUBLE_WITHIN_MESSAGE(0.02, c.lat, lat, c.icao);
+        TEST_ASSERT_DOUBLE_WITHIN_MESSAGE(0.02, c.lon, lon, c.icao);
+    }
+}
+
 void test_generated_aircraft_table_spot_checks()
 {
     std::vector<uint8_t> t; NameTableInfo info;
@@ -400,6 +501,9 @@ int main(int, char **)
     RUN_TEST(test_generated_airline_table_spot_checks);
     RUN_TEST(test_generated_aircraft_table_is_well_formed);
     RUN_TEST(test_generated_aircraft_table_spot_checks);
+    RUN_TEST(test_generated_airports_table_is_well_formed_with_positions);
+    RUN_TEST(test_generated_airports_table_names_the_extras);
+    RUN_TEST(test_generated_airports_table_positions_spot_checks);
     RUN_TEST(test_generated_aircraft_table_covers_the_common_ga_fleet);
     return UNITY_END();
 }

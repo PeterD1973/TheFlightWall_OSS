@@ -1,0 +1,49 @@
+# Airports to include in firmware/data/airports.bin although OurAirports marks them as having no
+# scheduled service.  The table is otherwise scheduled-service airports only, which leaves out the
+# places charters, cargo, business jets and military transports fly airline-style callsigns into:
+# without a row an airport shows as its bare IATA code and a route to it cannot be checked
+# against the aircraft's position (firmware/core/RoutePlausibility.h).
+#
+# Each row costs 28 bytes of a nearly full filesystem, so this is curated rather than "every
+# airport with an IATA code" (about 1,300 more, 36 KB).  Add the airports your wall sees;
+# gen_airport_names.py warns about a code it cannot find.  Seeded with the medium airports of
+# Great Britain and Ireland.
+icao,note
+EGAB,Enniskillen/St Angelo Airport (ENK)
+EGBJ,Gloucestershire Airport (GLO)
+EGBN,Nottingham City Airport (NQT)
+EGDY,RNAS Yeovilton (YEO)
+EGFE,Haverfordwest Airport (HAW)
+EGFH,Swansea Airport (SWS)
+EGKA,Brighton City Airport (ESH)
+EGKB,London Biggin Hill Airport (BQH)
+EGLF,Farnborough Airport (FAB)
+EGLK,Blackbushe Airport (BBS)
+EGMD,Lydd London Ashford Airport (LYX)
+EGNC,Carlisle Lake District Airport (CAX)
+EGNH,Blackpool Airport (BLK)
+EGNL,Barrow Walney Island Airport (BWF)
+EGNO,Warton Aerodrome (WRT)
+EGNR,Hawarden Airport (CEG)
+EGOV,Anglesey Airport (VLY)
+EGQL,Leuchars Station Airfield (ADX)
+EGQS,RAF Lossiemouth (LMO)
+EGSC,Cambridge City Airport (CBG)
+EGTK,London Oxford Airport (OXF)
+EGUB,RAF Benson (BEX)
+EGUL,RAF Lakenheath (LKZ)
+EGUN,RAF Mildenhall (MHZ)
+EGVA,RAF Fairford (FFD)
+EGVN,RAF Brize Norton (BZZ)
+EGVO,RAF Odiham (ODH)
+EGWU,RAF Northolt (NHT)
+EGXC,RAF Coningsby (QCY)
+EGXH,RAF Honington (BEQ)
+EGXW,RAF Waddington (WTN)
+EGYM,RAF Marham (KNF)
+EISG,Sligo Airport (SXL)
+EIWF,Waterford Airport (WAT)
+EGLD,Denham Aerodrome
+EGLM,White Waltham Airfield
+EGOW,RAF Woodvale
+EGTB,Wycombe Air Park (Booker)
