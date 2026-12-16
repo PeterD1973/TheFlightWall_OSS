@@ -48,6 +48,12 @@ struct FlightInfo
     // Airline logo as RGB565 pixels (AirlineLogo::WIDTH * HEIGHT entries); empty if unavailable
     std::vector<uint16_t> airline_logo_rgb565;
 
+    // Where the aircraft was when the flight was looked up.  Set by FlightDataFetcher before
+    // the lookups, so a route can be checked against the aircraft's position
+    // (core/RoutePlausibility.h); NAN when unknown.
+    double lat = NAN;
+    double lon = NAN;
+
     // Flight parameters (display-ready units: ft, kts, deg, fpm)
     double baro_altitude = NAN;
     double velocity = NAN;

@@ -226,6 +226,12 @@ size_t FlightDataFetcher::fetchFlights(std::vector<StateVector> &outStates,
             info.registration  = s.registration;
             info.aircraft_code = s.aircraft_type;
 
+            // Where the aircraft is and which way it is heading, for judging the route
+            // the lookups return (core/RoutePlausibility.h).
+            info.lat     = s.lat;
+            info.lon     = s.lon;
+            info.heading = s.heading;
+
             const bool fetchOk = _flightFetcher->fetchFlightInfo(s.callsign, s.icao24, info);
 
             if (info.ident.length() == 0)

@@ -111,8 +111,9 @@ HttpJsonResult HexDbFetcher::lookupAircraft(const String &icao24, FlightInfo &ou
 
 // ---------------------------------------------------------------------------
 // Response: { "flight": "EZY73CA", "route": "EGKK-EHAM", "updatetime": ... }
-HttpJsonResult HexDbFetcher::lookupRoute(const String &callsign, FlightInfo &out)
+HttpJsonResult HexDbFetcher::lookupRouteString(const String &callsign, String &route)
 {
+    route = "";
     if (callsign.length() == 0)
         return HttpJsonResult::Failed;
 
@@ -121,6 +122,23 @@ HttpJsonResult HexDbFetcher::lookupRoute(const String &callsign, FlightInfo &out
     JsonDocument doc;
     const HttpJsonResult r = _http.getJson(String(kBase) + "/route/icao/" + callsign,
                                            doc, &filter, &_breaker);
+    if (r == HttpJsonResult::Ok)
+        route = (const char *)(doc["route"] | "");
+    return r;
+}
+
+// ---------------------------------------------------------------------------
+void HexDbFetcher::resolveRouteIata(FlightInfo &out)
+{
+    resolveIata(out.origin.code_icao,      out.origin.code_iata);
+    resolveIata(out.destination.code_icao, out.destination.code_iata);
+}
+
+// ---------------------------------------------------------------------------
+HttpJsonResult HexDbFetcher::lookupRoute(const String &callsign, FlightInfo &out)
+{
+    String route;
+    const HttpJsonResult r = lookupRouteString(callsign, route);
     if (r != HttpJsonResult::Ok)
         return r;
 
@@ -128,7 +146,7 @@ HttpJsonResult HexDbFetcher::lookupRoute(const String &callsign, FlightInfo &out
     // at the first '-' left "KDFW-KLAX" as the destination; parseFirstLeg takes the
     // first leg and rejects anything that does not fit.
     char originBuf[8], destBuf[8];
-    if (!parseFirstLeg(doc["route"] | "", originBuf, sizeof(originBuf),
+    if (!parseFirstLeg(route.c_str(), originBuf, sizeof(originBuf),
                        destBuf, sizeof(destBuf)))
         return r;
 

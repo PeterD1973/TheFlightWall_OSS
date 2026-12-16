@@ -44,6 +44,13 @@ public:
     HttpJsonResult lookupAircraft(const String &icao24,   FlightInfo &out);
     HttpJsonResult lookupRoute   (const String &callsign, FlightInfo &out);
 
+    // hexdb's route string as it stands ("EGKK-EHAM-EGKK": a rotation, one or more legs),
+    // for a caller that picks the leg itself.  Empty `route` on anything but a 200.
+    HttpJsonResult lookupRouteString(const String &callsign, String &route);
+
+    // Fill the IATA codes of out.origin / out.destination from their ICAO codes.
+    void resolveRouteIata(FlightInfo &out);
+
     // The ICAO airline code from a callsign prefix: letters before the first digit
     // ("MAY1234" → "MAY").  Empty when the prefix is under two letters.
     static String airlinePrefix(const String &callsign);

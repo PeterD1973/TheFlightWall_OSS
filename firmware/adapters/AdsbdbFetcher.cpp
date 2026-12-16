@@ -8,7 +8,10 @@ Flow per uncached callsign:
                                    (skipped when the position feed already supplied the
                                    registration AND the type — tar1090 and adsb.lol do)
   2. adsbdb route by callsign    → origin/destination (ICAO + IATA), airline
-  3. hexdb route / aircraft      → only for a field still empty after 1 and 2
+  3. hexdb route                 → also fetched when the airport table is present, so the
+                                   aircraft's position can choose between the two routes
+                                   (core/RoutePlausibility.h); otherwise only if adsbdb had none
+  3b. hexdb aircraft             → only for a field still empty after 1 and 2
   4. callsign prefix             → operator_icao, if nothing else supplied one
 
 `outInfo` arrives pre-filled with whatever the feed knew; every lookup fills only what
@@ -17,6 +20,8 @@ is still empty, so the feed's values stand.
 Lookups are batched by host — both adsbdb calls, then any hexdb ones — because
 HttpJson holds a single connection: interleaving would re-handshake on every call.
 */
+#include <ctype.h>
+#include <vector>
 #include "adapters/AdsbdbFetcher.h"
 #include "utils/EnrichmentFilters.h"
 #include "utils/JsonFields.h"
@@ -54,7 +59,7 @@ HttpJsonResult AdsbdbFetcher::lookupAircraft(const String &icao24, FlightInfo &o
 }
 
 // ---------------------------------------------------------------------------
-HttpJsonResult AdsbdbFetcher::lookupRoute(const String &callsign, FlightInfo &out)
+HttpJsonResult AdsbdbFetcher::lookupRoute(const String &callsign, FlightInfo &out, AdsbdbRoute &route)
 {
     String cs = callsign;
     cs.trim();
@@ -84,15 +89,42 @@ HttpJsonResult AdsbdbFetcher::lookupRoute(const String &callsign, FlightInfo &ou
     // A route needs both ends; one without the other is no use to the display.
     const char *originIcao = JsonFields::text(fr["origin"]["icao_code"]);
     const char *destIcao   = JsonFields::text(fr["destination"]["icao_code"]);
-    if (originIcao && destIcao &&
-        out.origin.code_icao.length() == 0 && out.destination.code_icao.length() == 0)
+    if (originIcao && destIcao)
     {
-        out.origin.code_icao      = originIcao;
-        out.destination.code_icao = destIcao;
-        JsonFields::fillIfEmpty(out.origin.code_iata,      fr["origin"]["iata_code"]);
-        JsonFields::fillIfEmpty(out.destination.code_iata, fr["destination"]["iata_code"]);
+        route.present         = true;
+        route.originIcao      = originIcao;
+        route.destinationIcao = destIcao;
+        if (const char *s = JsonFields::text(fr["origin"]["iata_code"]))      route.originIata = s;
+        if (const char *s = JsonFields::text(fr["destination"]["iata_code"])) route.destinationIata = s;
     }
     return r;
+}
+
+// ---------------------------------------------------------------------------
+void AdsbdbFetcher::applyRoute(FlightInfo &out, const RoutePlausibility::RouteLeg &leg,
+                               const AdsbdbRoute &adsbdb)
+{
+    out.origin.code_icao      = leg.origin.c_str();
+    out.destination.code_icao = leg.destination.c_str();
+    out.origin.code_iata      = "";
+    out.destination.code_iata = "";
+
+    // adsbdb's own IATA codes, wherever it named the same airport.
+    if (adsbdb.present)
+    {
+        if (adsbdb.originIcao.equalsIgnoreCase(out.origin.code_icao))
+            out.origin.code_iata = adsbdb.originIata;
+        if (adsbdb.destinationIcao.equalsIgnoreCase(out.destination.code_icao))
+            out.destination.code_iata = adsbdb.destinationIata;
+    }
+    // Anything still without one comes from hexdb (cached after the first lookup).
+    if (out.origin.code_iata.length() == 0 || out.destination.code_iata.length() == 0)
+    {
+        String o = out.origin.code_iata, d = out.destination.code_iata;
+        _hexdb.resolveRouteIata(out);
+        if (o.length()) out.origin.code_iata      = o;
+        if (d.length()) out.destination.code_iata = d;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -116,24 +148,86 @@ bool AdsbdbFetcher::fetchFlightInfo(const String &callsign,
     if (icao24.length() > 0 && !(feedType && feedReg) &&
         lookupAircraft(icao24, outInfo) != HttpJsonResult::Failed)
         answered = true;
+    AdsbdbRoute adsbdbRoute;
     if (callsign.length() > 0 &&
-        lookupRoute(callsign, outInfo) != HttpJsonResult::Failed)
+        lookupRoute(callsign, outInfo, adsbdbRoute) != HttpJsonResult::Failed)
         answered = true;
 
-    const bool adsbdbRoute    = outInfo.origin.code_icao.length() > 0 &&
-                                outInfo.destination.code_icao.length() > 0;
     const bool adsbdbAircraft = outInfo.aircraft_code.length() > 0;
+    const bool checkRoutes    = kCrossCheckRoutes && _airports && _airports->available();
 
     // ── hexdb.io, for the fields adsbdb did not supply ──────────────────────
     ++_flights;
     bool triedHexdbRoute = false, triedHexdbAircraft = false;
+    const char *routeSrc = "none";
+    String routeNote;
 
-    if (!adsbdbRoute && callsign.length() > 0)
+    if (checkRoutes && callsign.length() > 0)
     {
+        // Both sources' routes, then the aircraft's position decides.  hexdb is asked even
+        // when adsbdb had a route, because adsbdb's is the one that goes stale.
         triedHexdbRoute = true;
-        ++_routeFallbacks;
-        if (_hexdb.lookupRoute(callsign, outInfo) != HttpJsonResult::Failed)
+        String hexRoute;
+        const HttpJsonResult hr = _hexdb.lookupRouteString(callsign, hexRoute);
+        if (hr != HttpJsonResult::Failed)
             answered = true;
+
+        using namespace RoutePlausibility;
+        RouteLeg adsbdbLeg{std::string(adsbdbRoute.originIcao.c_str()),
+                           std::string(adsbdbRoute.destinationIcao.c_str())};
+        for (char &ch : adsbdbLeg.origin)      ch = (char)toupper((unsigned char)ch);
+        for (char &ch : adsbdbLeg.destination) ch = (char)toupper((unsigned char)ch);
+        const std::vector<RouteLeg> hexLegs = parseLegs(hexRoute.c_str());
+
+        GeoPoint where;
+        where.lat = outInfo.lat;
+        where.lon = outInfo.lon;
+        const Choice choice = chooseRoute(
+            adsbdbRoute.present ? &adsbdbLeg : nullptr, hexLegs, where, outInfo.heading,
+            [this](const std::string &icao, GeoPoint &out) {
+                return _airports->getAirportPosition(String(icao.c_str()), out.lat, out.lon);
+            });
+
+        if (choice.source != Source::None)
+        {
+            applyRoute(outInfo, choice.leg, adsbdbRoute);
+            routeSrc = sourceName(choice.source);
+            if (choice.source == Source::Hexdb && adsbdbRoute.present &&
+                !(choice.leg == adsbdbLeg))
+                ++_routeSwitched;
+            if (choice.source == Source::Hexdb)
+                ++_routeFallbacks;
+        }
+        else if (adsbdbRoute.present || !hexLegs.empty())
+            ++_routeDropped;
+        routeNote = choice.note.c_str();
+
+        if (choice.source == Source::Hexdb && adsbdbRoute.present && !(choice.leg == adsbdbLeg))
+            Log.printf("AdsbdbFetcher: %s route %s→%s from adsbdb does not fit the aircraft; "
+                       "using hexdb's %s→%s\n", callsign.c_str(),
+                       adsbdbRoute.originIcao.c_str(), adsbdbRoute.destinationIcao.c_str(),
+                       choice.leg.origin.c_str(), choice.leg.destination.c_str());
+        else if (choice.source == Source::None && routeNote.length())
+            Log.printf("AdsbdbFetcher: %s no route — %s\n", callsign.c_str(), routeNote.c_str());
+    }
+    else
+    {
+        // The route check is off: adsbdb's route as it stands, hexdb only if there is none.
+        if (adsbdbRoute.present)
+        {
+            applyRoute(outInfo, {std::string(adsbdbRoute.originIcao.c_str()),
+                                 std::string(adsbdbRoute.destinationIcao.c_str())}, adsbdbRoute);
+            routeSrc = "adsbdb";
+        }
+        else if (callsign.length() > 0)
+        {
+            triedHexdbRoute = true;
+            ++_routeFallbacks;
+            if (_hexdb.lookupRoute(callsign, outInfo) != HttpJsonResult::Failed)
+                answered = true;
+            if (outInfo.origin.code_icao.length() && outInfo.destination.code_icao.length())
+                routeSrc = "hexdb";
+        }
     }
     if ((!adsbdbAircraft || outInfo.registration.length() == 0) && icao24.length() > 0)
     {
@@ -157,10 +251,7 @@ bool AdsbdbFetcher::fetchFlightInfo(const String &callsign,
 
     // Which source supplied what: a field adsbdb missed and hexdb then filled is
     // "hexdb"; one that neither had is "none".
-    const bool haveRoute    = outInfo.origin.code_icao.length() > 0 &&
-                              outInfo.destination.code_icao.length() > 0;
     const bool haveAircraft = outInfo.aircraft_code.length() > 0;
-    const char *routeSrc    = adsbdbRoute    ? "adsbdb" : haveRoute    ? "hexdb" : "none";
     const char *aircraftSrc = feedType       ? "feed"
                             : adsbdbAircraft ? "adsbdb"
                             : haveAircraft   ? "hexdb" : "none";
@@ -177,12 +268,13 @@ bool AdsbdbFetcher::fetchFlightInfo(const String &callsign,
                routeSrc, aircraftSrc);
 
     if (triedHexdbRoute || triedHexdbAircraft)
-        Log.printf("AdsbdbFetcher: hexdb fallback used for %s%s%s — totals since boot: "
-                   "route %u/%u, aircraft %u/%u flights\n",
+        Log.printf("AdsbdbFetcher: hexdb asked for %s%s%s — totals since boot: "
+                   "route used %u/%u (changed adsbdb's %u, dropped %u), aircraft %u/%u flights\n",
                    triedHexdbRoute    ? "route" : "",
                    (triedHexdbRoute && triedHexdbAircraft) ? " + " : "",
                    triedHexdbAircraft ? "aircraft" : "",
                    (unsigned)_routeFallbacks, (unsigned)_flights,
+                   (unsigned)_routeSwitched, (unsigned)_routeDropped,
                    (unsigned)_aircraftFallbacks, (unsigned)_flights);
 
     return answered;
