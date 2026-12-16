@@ -338,8 +338,7 @@ void WebConfig::handlePostConfig(WiFiClient &c, const Req &r)
     {
         // Clamp to a known source so a bad value cannot leave the wall with none.
         const int src = doc["position_source"] | (int)g_config.position_source;
-        g_config.position_source = (src == POSITION_SOURCE_OPENSKY) ? POSITION_SOURCE_OPENSKY
-                                                                    : POSITION_SOURCE_ADSBLOL;
+        g_config.position_source = resolvePositionSource((uint8_t)src);
     }
 
     g_config.fetch_interval_seconds        = doc["fetch_interval_seconds"]        | g_config.fetch_interval_seconds;
@@ -618,7 +617,9 @@ const char kHtmlPage[] =
 "<select id=\"position_source\">"
 "<option value=\"0\">adsb.lol (key optional)</option>"
 "<option value=\"1\">OpenSky (needs credentials)</option>"
-"</select></div>"
+"<option value=\"3\">Flightradar24 (unofficial &ndash; see note)</option>"
+"</select>"
+"<small style=\"display:block;margin-top:6px\">Flightradar24 is an unofficial scrape of its own web page&rsquo;s feed. It breaches their Terms of Service, so use it for personal, non-commercial purposes only, and at your own risk. It sends browser-like request headers, which the feed requires, and gives each flight&rsquo;s route directly. If it refuses a request, or changes format, the wall falls back to adsb.lol and leaves it alone for a while.</small></div>"
 "<h2>Location</h2>"
 "<div class=\"r2\">"
 "<div class=\"f\"><label>Latitude</label><input type=\"number\" step=\"any\" id=\"center_lat\"></div>"

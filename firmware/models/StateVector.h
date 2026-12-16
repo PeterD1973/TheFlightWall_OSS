@@ -8,6 +8,17 @@ struct StateVector
     String callsign;
     String registration;    // tail number from local ADS-B db (tar1090 "r"), may be empty
     String aircraft_type;   // ICAO type code from local ADS-B db (tar1090 "t"), may be empty
+    // Route and operator carried inline by a position feed that has them (Flightradar24),
+    // as that feed gives them: IATA airport codes, the IATA flight number ("BA227") and the
+    // operator's ICAO code.  Empty for every other source, whose routes come from the
+    // adsbdb / hexdb lookups.  An inline route is a claim to be checked against the
+    // aircraft's position, not a fact (see core/InlineRoute.h).
+    String origin_iata;
+    String dest_iata;
+    String flight_number;
+    String airline_icao;
+    bool hasInlineRoute() const { return origin_iata.length() > 0 && dest_iata.length() > 0; }
+
     // tar1090's database flags ("dbFlags"; bit 0 = military).  -1 means the
     // source does not provide the field at all, which is how OpenSky vectors
     // stay out of the dbFlags test: only the tar1090 and adsb.lol fetchers ever

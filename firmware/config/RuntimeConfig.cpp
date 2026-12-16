@@ -132,8 +132,7 @@ void loadConfig()
 
     g_config.opensky_priority              = p.getBool("osky_pri",  g_config.opensky_priority);
     g_config.position_source               = (uint8_t)p.getUInt("pos_src", g_config.position_source);
-    if (g_config.position_source > POSITION_SOURCE_OPENSKY)
-        g_config.position_source = POSITION_SOURCE_ADSBLOL;
+    g_config.position_source = resolvePositionSource(g_config.position_source);
     g_config.min_altitude_ft               = p.getInt("min_alt",   g_config.min_altitude_ft);
     g_config.show_military                 = p.getBool("show_mil", g_config.show_military);
     g_config.show_ga                       = p.getBool("show_ga",  g_config.show_ga);

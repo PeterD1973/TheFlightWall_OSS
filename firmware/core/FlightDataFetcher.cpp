@@ -22,6 +22,7 @@ number that are displayable.
 #include "config/RuntimeConfig.h"
 #include "core/AircraftClassifier.h"
 #include "core/FlightFilter.h"
+#include "core/InlineRoute.h"
 #include "utils/TelnetLogger.h"
 
 // Upper bound on aircraft carried per cycle.  Every one is a FlightInfo with
@@ -103,6 +104,53 @@ void FlightDataFetcher::applyAircraftNames(FlightInfo &f)
         f.aircraft_display_name_short = it->second.shortName;
     if (it->second.fullName.length())
         f.aircraft_display_name_full = it->second.fullName;
+}
+
+bool FlightDataFetcher::applyInlineRoute(const StateVector &s, FlightInfo &info)
+{
+    if (!s.hasInlineRoute())
+        return false;
+
+    RoutePlausibility::GeoPoint at;
+    at.lat = s.lat;
+    at.lon = s.lon;
+
+    const InlineRoute::Decision d = InlineRoute::judge(
+        s.origin_iata.c_str(), s.dest_iata.c_str(), at, s.heading,
+        [this](const std::string &iata, std::string &icao) {
+            String out;
+            if (!_iataCodes || !_iataCodes->getIcaoCode(String(iata.c_str()), out))
+                return false;
+            icao = out.c_str();
+            return true;
+        },
+        [this](const std::string &icao, RoutePlausibility::GeoPoint &out) {
+            return _airportNames &&
+                   _airportNames->getAirportPosition(String(icao.c_str()), out.lat, out.lon);
+        });
+
+    if (d.verdict == InlineRoute::Verdict::Rejected)
+    {
+        Log.printf("FlightDataFetcher: %s route %s→%s from the position feed dropped — %s; "
+                   "looking it up instead\n", s.callsign.c_str(), s.origin_iata.c_str(),
+                   s.dest_iata.c_str(), d.note.c_str());
+        return false;
+    }
+    if (d.verdict != InlineRoute::Verdict::Accepted)
+        return false;
+
+    info.origin.code_iata      = s.origin_iata;
+    info.destination.code_iata = s.dest_iata;
+    info.origin.code_icao      = d.originIcao.c_str();
+    info.destination.code_icao = d.destinationIcao.c_str();
+
+    if (s.airline_icao.length())   info.operator_icao = s.airline_icao;
+    if (s.flight_number.length())  info.ident_iata    = s.flight_number;
+
+    if (d.note.length())
+        Log.printf("FlightDataFetcher: %s route %s→%s from the position feed used, %s\n",
+                   s.callsign.c_str(), s.origin_iata.c_str(), s.dest_iata.c_str(), d.note.c_str());
+    return true;
 }
 
 bool FlightDataFetcher::applyAirframe(FlightInfo &f, unsigned long nowMs, int &budget,
@@ -292,7 +340,20 @@ size_t FlightDataFetcher::fetchFlights(std::vector<StateVector> &outStates,
             info.lon     = s.lon;
             info.heading = s.heading;
 
-            const bool fetchOk = _flightFetcher->fetchFlightInfo(s.callsign, s.icao24, info);
+            // A route that came inside the position feed (Flightradar24) and fits the
+            // aircraft needs no lookup at all: the feed also gave the registration and type
+            // when it had them, and one cached airframe lookup fills whichever it did not.
+            // A route that does not fit, or none, goes through the lookups as usual.
+            bool fetchOk;
+            if (applyInlineRoute(s, info))
+            {
+                fetchOk    = true;
+                info.ident = s.callsign;
+                info.icao24 = s.icao24;
+                applyAirframe(info, nowMs, airframeBudget, true);
+            }
+            else
+                fetchOk = _flightFetcher->fetchFlightInfo(s.callsign, s.icao24, info);
 
             if (info.ident.length() == 0)
                 info.ident = s.callsign;
@@ -345,8 +406,11 @@ size_t FlightDataFetcher::fetchFlights(std::vector<StateVector> &outStates,
             // (GA / unknown) uses the shorter fail-TTL to avoid repeated lookups.
             if (fetchOk)
             {
-                const bool hasRoute = info.origin.code_icao.length() > 0 &&
-                                      info.destination.code_icao.length() > 0;
+                // An airport counts by either code: a route from the position feed may
+                // carry an IATA code the table could not turn into an ICAO one.
+                const bool hasRoute =
+                    (info.origin.code_icao.length() > 0      || info.origin.code_iata.length() > 0) &&
+                    (info.destination.code_icao.length() > 0 || info.destination.code_iata.length() > 0);
                 const unsigned long ttlMs = hasRoute
                     ? cacheTtlMs
                     : (unsigned long)g_config.aeroapi_fail_cache_ttl_seconds * 1000UL;

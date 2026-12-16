@@ -37,11 +37,94 @@ bool HttpJson::resolveHost(const String &host)
     return DnsHealth::resolve(bareHost(host).c_str());
 }
 
+namespace
+{
+    // A Stream that only accepts writes, passing them to a sink: HTTPClient::writeToStream()
+    // de-frames a chunked reply and honours Content-Length, and writes the body here.
+    class SinkStream : public Stream
+    {
+    public:
+        SinkStream(HttpBodySink sink, void *ctx) : _sink(sink), _ctx(ctx) {}
+        size_t write(uint8_t b) override { return write(&b, 1); }
+        size_t write(const uint8_t *data, size_t len) override
+        {
+            _sink(_ctx, data, len);
+            return len;
+        }
+        int available() override { return 0; }
+        int read() override      { return -1; }
+        int peek() override      { return -1; }
+    private:
+        HttpBodySink _sink;
+        void        *_ctx;
+    };
+}
+
 HttpJsonResult HttpJson::getJson(const String          &url,
                                  JsonDocument          &doc,
                                  const JsonDocument    *filter,
                                  CircuitBreaker        *breaker,
                                  const HttpJsonOptions &opts)
+{
+    return request(url, breaker, opts, [&](HTTPClient &http) -> bool
+    {
+        // Stream the body straight into the parser when its length is known: no
+        // whole-body String, and with a filter only the wanted fields are kept.  A
+        // chunked body reports a size of -1, and its framing would reach the parser
+        // through getStream(), so that case is read through getString(), which
+        // decodes it.
+        DeserializationError err;
+        if (http.getSize() > 0)
+        {
+            err = filter
+                ? deserializeJson(doc, http.getStream(), DeserializationOption::Filter(*filter))
+                : deserializeJson(doc, http.getStream());
+        }
+        else
+        {
+            const String body = http.getString();
+            err = filter
+                ? deserializeJson(doc, body, DeserializationOption::Filter(*filter))
+                : deserializeJson(doc, body);
+        }
+        if (err)
+        {
+            Log.printf("HttpJson: parse %s  %s\n", err.c_str(), url.c_str());
+            return false;
+        }
+        return true;
+    });
+}
+
+HttpJsonResult HttpJson::getStreamed(const String          &url,
+                                     HttpBodySink           sink,
+                                     void                  *sinkCtx,
+                                     CircuitBreaker        *breaker,
+                                     const HttpJsonOptions &opts)
+{
+    if (sink == nullptr)
+    {
+        _lastStatus = -1;
+        return HttpJsonResult::Failed;
+    }
+    return request(url, breaker, opts, [&](HTTPClient &http) -> bool
+    {
+        SinkStream stream(sink, sinkCtx);
+        const int n = http.writeToStream(&stream);
+        if (n < 0)
+        {
+            Log.printf("HttpJson: body read failed (%d: %s)  %s\n", n,
+                       HTTPClient::errorToString(n).c_str(), url.c_str());
+            return false;
+        }
+        return true;
+    });
+}
+
+HttpJsonResult HttpJson::request(const String          &url,
+                                 CircuitBreaker        *breaker,
+                                 const HttpJsonOptions &opts,
+                                 const BodyReader      &readBody)
 {
     if (breaker && breaker->isOpen())
     {
@@ -81,12 +164,12 @@ HttpJsonResult HttpJson::getJson(const String          &url,
         return HttpJsonResult::Failed;
     }
 
-    HttpJsonResult result = attempt(url, doc, filter, opts);
+    HttpJsonResult result = attempt(url, opts, readBody);
     if (result == HttpJsonResult::Failed && _lastStatus < 0 && reused)
     {
         _secure.stop();
         if (resolveHost(host))
-            result = attempt(url, doc, filter, opts);
+            result = attempt(url, opts, readBody);
         else
         {
             _lastStatus    = -1;
@@ -131,7 +214,7 @@ HttpJsonResult HttpJson::getJson(const String          &url,
                 _lastDnsFailed = true;
                 break;
             }
-            result = attempt(url, doc, filter, opts);
+            result = attempt(url, opts, readBody);
         }
     }
 
@@ -152,8 +235,8 @@ HttpJsonResult HttpJson::getJson(const String          &url,
     return result;
 }
 
-HttpJsonResult HttpJson::attempt(const String &url, JsonDocument &doc,
-                                 const JsonDocument *filter, const HttpJsonOptions &opts)
+HttpJsonResult HttpJson::attempt(const String &url, const HttpJsonOptions &opts,
+                                 const BodyReader &readBody)
 {
     HTTPClient http;
     if (!http.begin(_secure, url))
@@ -172,6 +255,8 @@ HttpJsonResult HttpJson::attempt(const String &url, JsonDocument &doc,
     if (opts.connectTimeoutMs >= 0)
         http.setConnectTimeout(opts.connectTimeoutMs);
     http.addHeader("Accept", "application/json");
+    for (uint8_t i = 0; i < opts.extraHeaderCount && opts.extraHeaders; ++i)
+        http.addHeader(opts.extraHeaders[i].name, opts.extraHeaders[i].value);
     // setUserAgent(), not addHeader(): HTTPClient::addHeader() silently discards
     // User-Agent (it is one of the headers it writes itself), so the request would
     // go out as "ESP32HTTPClient" with no error and nothing to check.
@@ -233,31 +318,7 @@ HttpJsonResult HttpJson::attempt(const String &url, JsonDocument &doc,
         return HttpJsonResult::Failed;
     }
 
-    // Stream the body straight into the parser when its length is known: no
-    // whole-body String, and with a filter only the wanted fields are kept.  A
-    // chunked body reports a size of -1, and its framing would reach the parser
-    // through getStream(), so that case is read through getString(), which
-    // decodes it.
-    DeserializationError err;
-    if (http.getSize() > 0)
-    {
-        err = filter
-            ? deserializeJson(doc, http.getStream(), DeserializationOption::Filter(*filter))
-            : deserializeJson(doc, http.getStream());
-    }
-    else
-    {
-        const String body = http.getString();
-        err = filter
-            ? deserializeJson(doc, body, DeserializationOption::Filter(*filter))
-            : deserializeJson(doc, body);
-    }
+    const bool read = readBody(http);
     http.end();
-
-    if (err)
-    {
-        Log.printf("HttpJson: parse %s  %s\n", err.c_str(), url.c_str());
-        return HttpJsonResult::Failed;
-    }
-    return HttpJsonResult::Ok;
+    return read ? HttpJsonResult::Ok : HttpJsonResult::Failed;
 }
