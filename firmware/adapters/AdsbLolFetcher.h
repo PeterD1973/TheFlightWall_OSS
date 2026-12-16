@@ -8,9 +8,9 @@ besides replacing the state-vector feed it hands the enrichment step the airfram
 fields it would otherwise have to look up (see FlightDataFetcher).  What it does not
 carry is a route; that still comes from adsbdb / hexdb.io.
 
-Unlike tar1090 the rows have no database flags, so StateVector::db_flags stays -1 and
-military detection relies on the address and callsign tables alone, exactly as on the
-OpenSky fallback.
+Rows carry the same database flags as tar1090 ("dbFlags", bit 0 = military), which go
+into StateVector::db_flags.  The flag is absent for an aircraft the database has not
+marked, so the address and callsign tables in AircraftClassifier still back it up.
 
 Derived from AdsbLolFetcher in TheFlightWall_OSS by Charles Schwartz (chaim354) —
 https://github.com/chaim354/TheFlightWall_OSS — licensed under the Apache License

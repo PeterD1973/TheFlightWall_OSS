@@ -10,9 +10,9 @@ struct StateVector
     String aircraft_type;   // ICAO type code from local ADS-B db (tar1090 "t"), may be empty
     // tar1090's database flags ("dbFlags"; bit 0 = military).  -1 means the
     // source does not provide the field at all, which is how OpenSky vectors
-    // stay out of the dbFlags test: only Tar1090Fetcher ever sets this, so an
-    // OpenSky fallback cycle cannot use it by construction.  0 means tar1090
-    // is the source but has no flags for this aircraft.
+    // stay out of the dbFlags test: only the tar1090 and adsb.lol fetchers ever
+    // set this, so an OpenSky fallback cycle cannot use it by construction.  0
+    // means the source has no flags for this aircraft.
     int    db_flags = -1;
     String origin_country;
     long time_position = 0;

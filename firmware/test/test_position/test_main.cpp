@@ -107,8 +107,11 @@ static const char *kResponse =
     "\"squawk\":\"7532\",\"category\":\"A3\",\"dst\":16.939,\"dir\":227.1},"
     // on the surface, nothing but a position
     "{\"hex\":\"42592e\",\"lat\":51.281212,\"lon\":-0.773773,\"alt_baro\":\"ground\",\"gs\":0.0,"
-    "\"seen_pos\":12.106,\"type\":\"adsb_icao_nt\",\"category\":\"C2\"}"
-    "],\"msg\":\"No error\",\"now\":1765739000000,\"total\":3,\"ctime\":1765739000000,\"ptime\":1}";
+    "\"seen_pos\":12.106,\"type\":\"adsb_icao_nt\",\"category\":\"C2\"},"
+    // flagged military in the feed's database (a University Air Squadron Grob)
+    "{\"hex\":\"400ea8\",\"flight\":\"UAA276  \",\"r\":\"G-BYXK\",\"t\":\"G115\",\"dbFlags\":1,"
+    "\"lat\":53.6,\"lon\":-3.0,\"alt_baro\":2750,\"gs\":90.5,\"seen_pos\":0.4}"
+    "],\"msg\":\"No error\",\"now\":1765739000000,\"total\":4,\"ctime\":1765739000000,\"ptime\":1}";
 
 static JsonDocument filteredResponse()
 {
@@ -125,13 +128,14 @@ void test_filter_keeps_every_field_the_fetcher_reads()
 {
     JsonDocument doc = filteredResponse();
     JsonArrayConst ac = doc["ac"].as<JsonArrayConst>();
-    TEST_ASSERT_EQUAL(3, ac.size());
+    TEST_ASSERT_EQUAL(4, ac.size());
 
     JsonObjectConst a = ac[0];
     TEST_ASSERT_EQUAL_STRING("600b20",   a["hex"].as<const char *>());
     TEST_ASSERT_EQUAL_STRING("AZG396  ", a["flight"].as<const char *>());
     TEST_ASSERT_EQUAL_STRING("4K-SW800", a["r"].as<const char *>());
     TEST_ASSERT_EQUAL_STRING("B744",     a["t"].as<const char *>());
+    TEST_ASSERT_EQUAL(1, ac[3]["dbFlags"].as<int>());      // the military row
     TEST_ASSERT_DOUBLE_WITHIN(0.001, 51.643982,  a["lat"].as<double>());
     TEST_ASSERT_DOUBLE_WITHIN(0.001, -0.854645,  a["lon"].as<double>());
     TEST_ASSERT_DOUBLE_WITHIN(0.001, 20825.0,    a["alt_baro"].as<double>());
