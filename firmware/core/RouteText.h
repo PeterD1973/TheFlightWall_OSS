@@ -8,7 +8,7 @@ Route text:
   both airports   "LHR-JFK"
   origin only     "LHR-?"
   destination     "?-JFK"
-  neither         ""            (the caller then says "No route", "MIL" or "PVT")
+  neither         ""            (the caller then says "No route", "Military" or "Private")
 
 Visibility: an airline flight is described once a route is known.  Where the lookup
 has finished and found no complete route, it is treated like GA traffic and follows
