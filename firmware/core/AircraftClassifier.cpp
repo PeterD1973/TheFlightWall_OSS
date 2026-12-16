@@ -54,8 +54,52 @@ namespace
     //   GAF German Air Force                    FAF French Air Force
     //   IAM Italian Air Force                   CFC Canadian Forces
     //   BAF Belgian Air Force
+    //
+    // United Kingdom MOD designators, from the UK list at
+    // https://123atc.com/call-signs/united-kingdom (checked 2026-12-16).  Every
+    // entry below is described there as an RAF, RN, Army or MOD unit.
+    //   UAA UAD UAH UAI UAJ UAM UAO UAQ UAS UAU UAV UAW UAX UAY
+    //       University Air Squadrons and Air Experience Flights.  These fly
+    //       civil-registered Grob G115s on civil addresses (400xxx, 406xxx), and
+    //       the database does not always flag them, so the callsign is the only
+    //       signal that catches every one.  (UAM is not in adsbdb's airline list;
+    //       it is here from the list above and from G-BYUF and G-BYXO.)
+    //   AAC Army Air Corps        NVY Royal Navy            RFR Royal Air Force
+    //   RRF, KRF, TKF  Royal and VIP flights in military aircraft
+    //   SAK Red Arrows            DEV Red Devils (Army parachute team)
+    //   SHF Support Helicopter Force      ISF International Stabilisation Assistance Force
+    //   VGL RAF Gliding Squadron          VLL Valley SAR Training Unit
+    //   AKG 84 Sqn Akrotiri       NOH 32 (TR) Sqn Northolt  WYT 2 Sqn No 1 EFTS
+    //   RRS Boscombe Down formation       NWO Northwood HQ   STN St Athan MU
+    //   BKH CBY CFN CWL KIN LEE LOP LOS MRH SYO SYS TOF VYT WAD WIT
+    //       Flying Training Units named for their station
+    //   KNY LCS PDK RIN SMZ THL UPV
+    //       RAF and RNAS stations
+    // These are mostly redundant for RAF aircraft, which sit on the 43Cxxx block
+    // above, and matter for the civil-registered and foreign-registered ones.
+    //
+    // Left out because adsbdb gives the designator to a foreign airline as well:
+    // GLS (RAF Gliding Squadron, but also Galaircervis, Ukraine), KRT (RAF
+    // Kirknewton, but also Air Kokshetau) and SMX (RAF Swanton Morley, but also
+    // the former Alitalia Express).  UAI has the same clash (Union Africaine des
+    // Transports) but is kept, because a live UAI01, G-CGKG, is a Grob flagged
+    // military by the database.
+    //
+    // Also left out on purpose, because the operator is civil or the aircraft are
+    // contractor-owned and not clearly military: BDN (Boscombe Down DERA), BWY
+    // (Fleet Requirements Air Direction Unit), WTN (Warton Military Flight Ops),
+    // TEE (West Freugh), MET (Met Research Flight), ETP (Empire Test Pilots'
+    // School), KRH (Royal flights in chartered civil aircraft), LPD, RRL.
     const char *const kMilitaryCallsignPrefixes[] = {
         "NAG", "RCH", "RRR", "CNV", "PAT", "GAF", "FAF", "IAM", "CFC", "BAF",
+        // United Kingdom
+        "UAA", "UAD", "UAH", "UAI", "UAJ", "UAM", "UAO", "UAQ", "UAS", "UAU",
+        "UAV", "UAW", "UAX", "UAY",
+        "AAC", "NVY", "RFR", "RRF", "KRF", "TKF", "SAK", "DEV", "SHF", "ISF",
+        "VGL", "VLL", "AKG", "NOH", "WYT", "RRS", "NWO", "STN",
+        "BKH", "CBY", "CFN", "CWL", "KIN", "LEE", "LOP", "LOS", "MRH", "SYO",
+        "SYS", "TOF", "VYT", "WAD", "WIT",
+        "KNY", "LCS", "PDK", "RIN", "SMZ", "THL", "UPV",
     };
 }
 
