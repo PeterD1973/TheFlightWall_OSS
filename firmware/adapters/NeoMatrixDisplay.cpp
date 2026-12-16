@@ -10,6 +10,7 @@ Responsibilities:
 #include "config/HardwareConfiguration.h"
 #include "config/RuntimeConfig.h"
 #include "core/FlightFilter.h"
+#include "core/RouteText.h"
 #include "core/NameFit.h"
 
 // ── Layout constants ─────────────────────────────────────────────────────────
@@ -219,22 +220,20 @@ static String formatRouteShort(const FlightInfo &f)
                       ? f.origin.code_iata      : f.origin.code_icao;
     const String dest = f.destination.code_iata.length()
                       ? f.destination.code_iata : f.destination.code_icao;
-    // Military and GA traffic has no route; an empty string lets callers show
-    // something more useful than a bare "-".
-    if (orig.length() == 0 && dest.length() == 0)
-        return String();
-    return orig + "-" + dest;
+    // "LHR-JFK", or "LHR-?" / "?-JFK" when only one end is known.  Empty when
+    // neither is, so callers can say "No route" (or MIL / PVT) instead.
+    return String(formatRoute(orig.c_str(), dest.c_str()).c_str());
 }
 
-// "MIL" / "PVT" / "GA" for traffic that has no route to show, empty for airline.
-// Military wins over private: an official's government aircraft can be both,
-// and "MIL" says more about it than who it is registered to.
-static String categoryLabel(const FlightInfo &f)
+// What stands in for a route that is not there.  "MIL" and "PVT" say more than "No
+// route" does, so they win; military wins over private, since an official's
+// government aircraft can be both.  Anything else — GA, or an airline flight whose
+// route lookup found nothing — is plainly "No route".
+static String noRouteLabel(const FlightInfo &f)
 {
     if (f.category == FLIGHT_CATEGORY_MILITARY) return String("MIL");
     if (f.owner.length())                       return String("PVT");
-    if (f.category == FLIGHT_CATEGORY_GA)       return String("GA");
-    return String();
+    return String("No route");
 }
 
 // An owner's name shortened to fit maxChars where that can be done safely
@@ -248,13 +247,12 @@ static String fitOwner(const String &owner, int maxChars)
     return owner;
 }
 
-// The route where there is one, otherwise the category — so a card for
-// military or GA traffic says what it is where the route would have been,
-// rather than leaving a blank.
+// The route where there is one, otherwise MIL / PVT / "No route", so a card never
+// leaves a blank where the route would have been.
 static String routeOrCategory(const FlightInfo &f)
 {
     const String route = formatRouteShort(f);
-    return route.length() ? route : categoryLabel(f);
+    return route.length() ? route : noRouteLabel(f);
 }
 
 // Distance in miles: the search radius is configured in kilometres, but every
@@ -539,14 +537,14 @@ void NeoMatrixDisplay::drawFlightText(int16_t x, int16_t y, int maxW,
               : (f.operator_iata.length()            ? f.operator_iata
               : (f.operator_icao.length()            ? f.operator_icao : f.operator_code));
     }
-    // Military and GA traffic has no airline; the callsign takes that slot
+    // Traffic with no airline (military, GA): the callsign takes that slot
     // rather than leaving it blank.
     if (line1.length() == 0)
         line1 = f.ident;
     drawTextLineFit(x, y + kLine1OffsetY, line1, maxW, color, 1);
 
     // Line 2: Route IATA/ICAO — size-2 when it fits, size-1 otherwise.  For
-    // traffic with no route this carries the category instead ("MIL", "GA").
+    // traffic with no route this says so instead ("No route", "MIL", "PVT").
     drawTextLineFit(x, y + kLine2OffsetY, routeOrCategory(f), maxW, color, 2);
 
     // Lines 3 / 3b: aircraft type and registration.
@@ -636,26 +634,22 @@ void NeoMatrixDisplay::drawRouteNames(int16_t textY, const FlightInfo &f, uint16
     const String origin = label(f.origin);
     const String dest   = label(f.destination);
 
-    // No airports at all: military or GA traffic.  Say so, rather than leaving
-    // the two full-width rows empty.
+    // No airports at all: say so, rather than leaving the two full-width rows empty.
     if (origin.length() == 0 && dest.length() == 0)
     {
-        const String cat = categoryLabel(f);
-        if (cat.length())
-            drawTextLine(kInset, textY + kReadOriginOffsetY, cat, color, 1);
+        drawTextLine(kInset, textY + kReadOriginOffsetY, noRouteLabel(f), color, 1);
         return;
     }
 
-    if (origin.length())
-        drawTextLine(x, textY + kReadOriginOffsetY, truncate(origin, maxChars), color, 1);
+    // Only one end known: the other row shows "?", as the short route does.
+    drawTextLine(x, textY + kReadOriginOffsetY,
+                 truncate(origin.length() ? origin : String("?"), maxChars), color, 1);
 
-    if (dest.length())
-    {
-        // kDirectionArrows[2] is the east-pointing arrow — reused here as a
-        // plain "to" marker, unrelated to the aircraft's bearing.
-        drawDirectionArrow(kInset, textY + kReadDestOffsetY, 2, color);
-        drawTextLine(x, textY + kReadDestOffsetY, truncate(dest, maxChars), color, 1);
-    }
+    // kDirectionArrows[2] is the east-pointing arrow — reused here as a
+    // plain "to" marker, unrelated to the aircraft's bearing.
+    drawDirectionArrow(kInset, textY + kReadDestOffsetY, 2, color);
+    drawTextLine(x, textY + kReadDestOffsetY,
+                 truncate(dest.length() ? dest : String("?"), maxChars), color, 1);
 }
 
 // Draw lines 4 & 5 (altitude/speed and heading/vspeed/distance) at the
@@ -864,11 +858,8 @@ void NeoMatrixDisplay::drawRadarInfo(const FlightInfo *selected, uint16_t color)
         drawTextLine(kRadarInfoX, kRadarTypeY, truncate(type, 10), color);
 
         // Route completes the identity group: the route where there is one,
-        // otherwise the category (MIL / PVT / GA).  Skipped when there is neither,
-        // rather than drawing a bare separator.
-        const String route = routeOrCategory(*selected);
-        if (route.length() > 0)
-            drawTextLine(kRadarInfoX, kRadarRouteY, truncate(route, 10), color);
+        // otherwise MIL / PVT / "No route".
+        drawTextLine(kRadarInfoX, kRadarRouteY, truncate(routeOrCategory(*selected), 10), color);
 
         // Miles and a comma-separated altitude, the same as the card views.
         if (!isnan(selected->distance_km))

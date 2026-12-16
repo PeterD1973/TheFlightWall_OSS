@@ -231,6 +231,19 @@ size_t FlightDataFetcher::fetchFlights(std::vector<StateVector> &outStates,
             if (info.ident.length() == 0)
                 info.ident = s.callsign;
 
+            // A definitive answer, route or not.  Cached with the entry, so a flight
+            // with no route data stays displayable (as "No route") until the entry expires.
+            info.route_looked_up = fetchOk;
+
+            // With no route there is often no operator either (the lookups then know only
+            // the registered owner).  An airline-style callsign names its operator in its
+            // first three letters ("BAW" in "BAW117"), which is enough to find the logo and
+            // the curated name.
+            if (info.operator_icao.length() == 0 && s.callsign.length() >= 4 &&
+                isalpha((unsigned char)s.callsign[0]) && isalpha((unsigned char)s.callsign[1]) &&
+                isalpha((unsigned char)s.callsign[2]) && isdigit((unsigned char)s.callsign[3]))
+                info.operator_icao = s.callsign.substring(0, 3);
+
             // Resolve human-readable aircraft type names from the local table — both the
             // short form ("A320neo") and the full one ("Airbus A320neo").  A type that is
             // not in the table is shown by its ICAO code.

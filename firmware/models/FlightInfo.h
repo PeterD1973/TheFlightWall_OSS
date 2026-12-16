@@ -29,7 +29,10 @@ struct FlightInfo
     String operator_icao;
     String operator_iata;
 
-    // Route
+    // Route.  route_looked_up is true once a lookup has given a definitive answer,
+    // whether or not it found a route: see core/RouteText.h for why that matters.
+    // It is cached with the rest of the enrichment.
+    bool        route_looked_up = false;
     AirportInfo origin;
     AirportInfo destination;
 

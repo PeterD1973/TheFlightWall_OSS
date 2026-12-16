@@ -9,8 +9,10 @@ allowed to talk about:
   private   always, whatever the two settings below say — an aircraft whose
             owner is known (OwnerStore) is the point of the owner table.  No
             route is needed: a private jet rarely has one.
-  airline   only once a complete route is known — as it always has been, so a
-            card never shows a blank route for an airliner whose lookup failed
+  airline   once a complete route is known, so a card never shows a blank route
+            for an airliner whose lookup failed.  Once the lookup has finished and
+            found no complete route, the flight follows show_ga instead and the
+            card says "No route" (see core/RouteText.h)
   military  when show_military is on
   GA        when show_ga is on
 
@@ -19,6 +21,7 @@ displayable flight) and the display (to build its cycle) must agree exactly.
 */
 
 #include "models/FlightInfo.h"
+#include "core/RouteText.h"
 #include "config/RuntimeConfig.h"
 
 inline bool hasCompleteRoute(const FlightInfo &f)
@@ -36,6 +39,7 @@ inline bool isDisplayable(const FlightInfo &f)
         case FLIGHT_CATEGORY_MILITARY: return g_config.show_military;
         case FLIGHT_CATEGORY_GA:       return g_config.show_ga;
         case FLIGHT_CATEGORY_AIRLINE:
-        default:                       return hasCompleteRoute(f);
+        default:                       return airlineRouteDisplayable(
+                                           hasCompleteRoute(f), f.route_looked_up, g_config.show_ga);
     }
 }
