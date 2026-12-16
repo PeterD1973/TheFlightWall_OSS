@@ -97,7 +97,6 @@ struct RuntimeConfig
     // Route lookup source priority
     // false (default): adsbdb (+ hexdb for its gaps) → AeroAPI → OpenSky
     // true:            OpenSky → AeroAPI → adsbdb (+ hexdb)  (useful when adsbdb is rate-limited)
-    bool     opensky_priority;
 
     // What the wall shows when no flight is visible.  true (default): the METAR for the
     // nearest airport.  false: the local time, HH:MM.  Either way the other is the

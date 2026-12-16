@@ -4,8 +4,8 @@ Generate firmware/data/iata.bin from OurAirports public-domain data.
 
 The table converts airport codes in both directions:
 
-  ICAO -> IATA  for OpenSkyRouteFetcher, the one route source that returns ICAO codes
-                where the display wants IATA.
+  ICAO -> IATA  served the OpenSky route lookup, which is gone; kept because the table is
+                symmetric and the reader supports both directions.
   IATA -> ICAO  for Flightradar24, whose feed carries IATA codes while the airport name
                 and position tables (airports.bin) are keyed by ICAO.
 

@@ -3,9 +3,8 @@
 Purpose: Translate airport codes between ICAO and IATA, both ways, from /iata.bin in
 LittleFS.
 
-  ICAO -> IATA  for OpenSkyRouteFetcher: the OpenSky flights endpoint returns ICAO airport
-                codes, and the display prefers IATA.  The other route sources return IATA
-                codes directly, so a miss costs nothing beyond showing the ICAO code.
+  ICAO -> IATA  served the OpenSky route lookup, which is gone; nothing in the firmware calls it
+                now, but the table is symmetric and the reader keeps both directions.
   IATA -> ICAO  for Flightradar24, whose feed carries IATA codes only, while the airport
                 name and position tables (airports.bin) are keyed by ICAO.
 

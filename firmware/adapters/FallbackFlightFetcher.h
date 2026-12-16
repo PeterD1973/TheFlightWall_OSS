@@ -34,10 +34,14 @@ public:
     // holds ~40 KB of TLS buffers while its connection is open, and two live sessions do
     // not fit in this heap (MBEDTLS_ERR_SSL_ALLOC_FAILED, -32512): pass whatever closes
     // the primary's session so the secondary has the memory to itself.
+    // `releaseSecondary`, when given, runs after the secondary has been tried, so a session it
+    // kept alive is not held (with its TLS buffers) while the primary's next lookup needs the memory.
     FallbackFlightFetcher(BaseFlightFetcher     *primary,
                           BaseFlightFetcher     *secondary,
-                          std::function<void()>  releaseTls = nullptr)
-        : _primary(primary), _secondary(secondary), _releaseTls(std::move(releaseTls)) {}
+                          std::function<void()>  releaseTls = nullptr,
+                          std::function<void()>  releaseSecondary = nullptr)
+        : _primary(primary), _secondary(secondary), _releaseTls(std::move(releaseTls)),
+          _releaseSecondary(std::move(releaseSecondary)) {}
 
     bool fetchFlightInfo(const String &callsign,
                          const String &icao24,
@@ -60,6 +64,8 @@ public:
 
         FlightInfo secondary;
         bool secondaryOk = _secondary->fetchFlightInfo(callsign, icao24, secondary);
+        if (_releaseSecondary)
+            _releaseSecondary();
 
         if (secondaryOk)
         {
@@ -104,4 +110,5 @@ private:
     BaseFlightFetcher *_primary;
     BaseFlightFetcher *_secondary;
     std::function<void()> _releaseTls;
+    std::function<void()> _releaseSecondary;
 };
