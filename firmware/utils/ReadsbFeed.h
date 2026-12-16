@@ -60,6 +60,7 @@ namespace Readsb
         row["flight"]    = true;
         row["r"]         = true;   // registration
         row["t"]         = true;   // ICAO type
+        row["dbFlags"]   = true;   // database flags; bit 0 = military
         row["lat"]       = true;
         row["lon"]       = true;
         row["alt_baro"]  = true;

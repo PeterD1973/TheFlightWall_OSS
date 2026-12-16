@@ -123,6 +123,10 @@ bool AdsbLolFetcher::fetchStateVectors(double centerLat,
         typ.trim();
         s.aircraft_type = typ;
 
+        // The feed's database flags (bit 0 = military), as tar1090 gives them; absent
+        // for an aircraft with no flags, which reads as 0.
+        s.db_flags = a["dbFlags"] | 0;
+
         s.lat       = lat;
         s.lon       = lon;
         s.on_ground = false;
