@@ -20,9 +20,11 @@ This fork contains the following enhancements:
 7) A radar view plotting every aircraft in range on a plan-position scope.
 8) [adsbdb.com](https://www.adsbdb.com) as the primary free enrichment source, with hexdb.io
    filling whatever it lacks (see *Flight enrichment sources* below).
-9) [adsb.lol](https://adsb.lol) as a keyless alternative to OpenSky for aircraft positions, chosen
-   selectable on the web page, and the default (see *Position sources* below), and aircraft on the
-   ground are never shown.
+9) [adsb.lol](https://adsb.lol) as the default, keyless alternative to OpenSky for aircraft positions,
+   selectable on the web page (see *Position sources* below), and aircraft on the ground are
+   never shown.
+10) Airline and aircraft-type names come from two small offline tables, so the firmware no longer
+    depends on the FlightWall CDN (see *Airline and aircraft names* below).
 
 The original project has an official product available:
 
@@ -139,7 +141,29 @@ It is checked in, and regenerated the same way:
 python tools/gen_icao_iata.py
 ```
 
-The logos and both lookup tables are uploaded to the device together:
+### Airline and aircraft names
+
+The airline name and the aircraft type name on the panel and the web page come from two more LittleFS tables, so they need no network and no third-party service:
+
+| Table | Source of truth | Generator | Holds |
+|---|---|---|---|
+| `firmware/data/airlines.bin` | `tools/data/airline_names.csv` | `tools/gen_airline_names.py` | ICAO airline code to a short name of up to 15 characters, the text column beside a logo |
+| `firmware/data/aircraft.bin` | `tools/data/aircraft_names.csv` | `tools/gen_aircraft_names.py` | ICAO type code to a short name ("A320neo") and a full name ("Airbus A320neo") |
+
+The CSVs are edited by hand and the tables are checked in. After changing a name:
+
+```bash
+python tools/gen_airline_names.py      # or gen_aircraft_names.py
+pio run --target uploadfs
+```
+
+The airline table has a row for every airline that has a logo, because the name has to agree with the logo beside it. These names are curated, not copied: adsbdb still lists some codes under airlines that no longer use them (`ROU` is Air Canada Rouge, `RYS` is Buzz, `TGW` is Scoot), and its names are legal names that rarely fit ("Scandinavian Airlines System"). The curated name wins when there is one; an airline that is not in the table keeps the name its route lookup returned. To add a logo, put its `.bin` in `firmware/data/logos`, run `python tools/seed_name_tables.py airlines` to append a proposed row (it never changes a row you have already edited), fix the name, and regenerate. The generators warn about a logo with no name, a name over 15 characters, or anything the panel font cannot draw, and a host test fails if a logo has no name.
+
+The aircraft table covers airliners, general aviation (Cessna, Piper, Beechcraft, Cirrus, Diamond, Mooney and the homebuilts), helicopters, gliders and balloons, and the common military types: 564 types, which between them account for about 92% of the world's registered aircraft, including all of the 300 most numerous types. The same names are used for general-aviation and military flights as for airliners, so a Robinson R44 shows as "Robinson R44" rather than "R44". Each type is looked up in the table once and remembered in RAM, so an aircraft in view does not cost a flash read every cycle. A type that is not in the table is shown by its ICAO code, and `tools/seed_name_tables.py aircraft` proposes rows for types it does not know yet.
+
+The aircraft table was seeded from [OpenFlights](https://openflights.org/data.php) `planes.dat` (mostly airliners) and then extended by hand with about 320 general-aviation, helicopter and military types. OpenFlights data is made available under the Open Database Licence with its contents under the Database Contents Licence. `tools/data/aircraft_names.csv` and `aircraft.bin` are derived databases: they credit OpenFlights and are shared under the same licence (see [NOTICE](NOTICE)). The airline names are the maintainers' own work.
+
+The logos and all the lookup tables are uploaded to the device together:
 
 ```bash
 pio run --target uploadfs
@@ -162,7 +186,7 @@ Changing the partition table moves the filesystem, so a device flashed with an o
 ```
 main.cpp
   ├─ FallbackStateVectorFetcher   primary: Tar1090Fetcher  →  fallback: OpenSkyFetcher
-  ├─ FlightDataFetcher            enriches state vectors with AeroAPI + CDN metadata
+  ├─ FlightDataFetcher            enriches state vectors with route, airline and aircraft data
   ├─ NeoMatrixDisplay             renders flight cards on the HUB75 panel
   └─ WebConfig                    HTTP config + serial-log UI served on port 80
 ```
@@ -170,7 +194,7 @@ main.cpp
 ### Data flow (each fetch cycle)
 
 1. `FallbackStateVectorFetcher` fetches nearby aircraft positions — local ADS-B first, then the internet source chosen in the config (OpenSky or adsb.lol).
-2. `FlightDataFetcher` enriches each callsign: adsbdb (then hexdb.io, AeroAPI, OpenSky) for route/airline/aircraft, FlightWall CDN for human-readable aircraft names, `AirportNameStore` for airport names, `LocalLogoStore` for the airline logo bitmap.  Results are cached in RAM (default 30 min) to minimise API calls.
+2. `FlightDataFetcher` enriches each callsign: adsbdb (then hexdb.io, AeroAPI, OpenSky) for route/airline/aircraft, `AircraftTypeStore` and `AirlineNameStore` for aircraft type and airline names, `AirportNameStore` for airport names, `LocalLogoStore` for the airline logo bitmap.  Results are cached in RAM (default 30 min) to minimise API calls.
 3. `NeoMatrixDisplay` cycles through the enriched `FlightInfo` list, rendering one card per `display_cycle_seconds`.
 
 ---
@@ -199,7 +223,9 @@ All settings in the header files serve as **compile-time defaults**. On first bo
 - **`AdsbdbFetcher`** — Primary enrichment. adsbdb.com `/v0/callsign/{callsign}` for route and airline, `/v0/aircraft/{icao24}` for registration, type and operator; calls `HexDbFetcher` for any field it did not get. Derived from [chaim354/TheFlightWall_OSS](https://github.com/chaim354/TheFlightWall_OSS).
 - **`HexDbFetcher`** — hexdb.io aircraft and route lookups, with a bounded airport ICAO→IATA cache. The fallback behind `AdsbdbFetcher`, and a complete fetcher in its own right when OpenSky has priority.
 - **`AeroAPIFetcher`** — HTTPS GET `/flights/{ident}`; returns route, operator codes, aircraft type, and registration.
-- **`FlightWallFetcher`** — HTTPS GET of small JSON blobs from the FlightWall CDN: airline display names, aircraft type display names, airport IATA codes. Called once per new callsign, then cached.
+- **`NameTableStore`** — The device side of the name tables (`core/NameTable.h` holds the Arduino-free format and binary search). Validates `airlines.bin` / `aircraft.bin` once at startup and resolves a key with ~log2(count) seeks. A missing table just means lookups miss.
+- **`AirlineNameStore`** — ICAO airline code to a curated short name ("BAW" to "British Airways"), from `/airlines.bin`. Takes precedence over the name adsbdb returns.
+- **`AircraftTypeStore`** — ICAO aircraft type to a short and a full name ("A20N" to "A320neo" / "Airbus A320neo"), from `/aircraft.bin`.
 - **`LocalLogoStore`** — Loads pre-dithered 32×32 RGB565 bitmaps from LittleFS. One `.bin` file per airline ICAO code. No network call.
 - **`AirportNameStore`** — Binary searches `/airports.bin` in LittleFS for an ICAO airport code's display name. No network call.
 - **`IataCodeStore`** — Binary searches `/iata.bin` in LittleFS for an ICAO airport code's IATA code, for the OpenSky route source. No network call.
@@ -213,7 +239,7 @@ All settings in the header files serve as **compile-time defaults**. On first bo
 ### Utils
 - **`WebConfig`** — Single-file HTTP server (no external web framework). Serves the config/log UI, handles `GET /api/config` and `POST /api/config`, streams the serial log via `GET /api/log`.
 - **`WifiProvisioner`** — Captive-portal AP for first-boot WiFi setup. Saves credentials to NVS.
-- **`HttpJson`** — One shared HTTPS+JSON client for adsb.lol, adsbdb, hexdb.io and the CDN name lookups, so only one TLS session (about 40 KB of mbedTLS buffers) is ever live on this path. Streams the response into ArduinoJson through a field filter, bounds the TLS handshake at 15 s, and is closed at the end of each fetch pass. Derived from the same upstream project.
+- **`HttpJson`** — One shared HTTPS+JSON client for adsb.lol, adsbdb and hexdb.io, so only one TLS session (about 40 KB of mbedTLS buffers) is ever live on this path. Streams the response into ArduinoJson through a field filter, bounds the TLS handshake at 15 s, and is closed at the end of each fetch pass. Derived from the same upstream project.
 - **`CircuitBreaker`** — Pauses a source for a minute after three consecutive failures.
 - **`TelnetLogger`** — `Log.print/printf` wrapper; output appears on the serial monitor and in the web UI log pane simultaneously.
 
@@ -339,7 +365,7 @@ The firmware can be built and uploaded to the ESP32 using [PlatformIO](https://p
 
 ## Tests
 
-The Arduino-free parts of the data path (route parsing, the JSON field filters and the readsb row reader, checked against real adsbdb, hexdb.io and adsb.lol responses, plus the position-source selection rule) have host-side tests that need no hardware:
+The Arduino-free parts of the data path (route parsing, the JSON field filters and the readsb row reader, checked against real adsbdb, hexdb.io and adsb.lol responses, the position-source selection rule, and the name-table reader run against the generated `airlines.bin` and `aircraft.bin`) have host-side tests that need no hardware:
 
 ```
 cd firmware
@@ -350,4 +376,4 @@ pio test -e native
 
 The adsbdb.com enrichment, the adsb.lol position source, the shared HTTPS+JSON client (`HttpJson`) and the multi-leg route parser (`RouteUtils`) are derived from **[TheFlightWall_OSS](https://github.com/chaim354/TheFlightWall_OSS) by Charles Schwartz (chaim354)**, used under the Apache License 2.0. Each derived file carries a notice saying what was changed; see also [NOTICE](NOTICE).
 
-This project descends from the original [TheFlightWall](https://github.com/AxisNimble/TheFlightWall_OSS) by AxisNimble, through the biohead fork. Data comes from [adsb.lol](https://adsb.lol), [adsbdb.com](https://www.adsbdb.com), [hexdb.io](https://hexdb.io), [OpenSky Network](https://opensky-network.org), [FlightAware AeroAPI](https://flightaware.com/aeroapi) and, for owner names, [celebplanes.com](https://www.celebplanes.com).
+Aircraft type names are derived in part from [OpenFlights](https://openflights.org/data.php) (Open Database Licence). This project descends from the original [TheFlightWall](https://github.com/AxisNimble/TheFlightWall_OSS) by AxisNimble, through the biohead fork. Data comes from [adsb.lol](https://adsb.lol), [adsbdb.com](https://www.adsbdb.com), [hexdb.io](https://hexdb.io), [OpenSky Network](https://opensky-network.org), [FlightAware AeroAPI](https://flightaware.com/aeroapi) and, for owner names, [celebplanes.com](https://www.celebplanes.com).

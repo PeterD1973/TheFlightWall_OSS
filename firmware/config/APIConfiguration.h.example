@@ -22,11 +22,7 @@ namespace APIConfiguration
     // Specific path to the aircraft.json endpoint on the tar1090 receiver.  Must be specified if a TAR1090 host is set.
     static const char *TAR1090_JSON_PATH = "/data/aircraft.json";
 
-    // FlightWall CDN lookup (no key required)
-    static constexpr const char *FLIGHTWALL_CDN_BASE_URL = "https://cdn.theflightwall.com";
-
     // TLS behavior for external services
     static const bool OPENSKY_INSECURE_TLS    = true;
     static const bool AEROAPI_INSECURE_TLS    = true;
-    static const bool FLIGHTWALL_INSECURE_TLS = true;
 }

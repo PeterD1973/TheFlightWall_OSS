@@ -5,8 +5,8 @@ Flow:
 2) Classify every aircraft as airline, military or GA (AircraftClassifier).
 3) Airline traffic: fetch enrichment data (adsbdb primary with hexdb.io filling
    its gaps, then AeroAPI / OpenSky as fallbacks),
-   then humanise it: aircraft type name from the CDN, airport names from the
-   local LittleFS table.
+   then humanise it from local LittleFS tables: aircraft type names, curated airline
+   names and airport names.  Nothing here needs the network.
    Military and GA: admitted from the state vector alone.  Neither has route
    data in any source we use, so a lookup would only spend the API budget.
 4) Sort by distance (nearest first).
@@ -20,7 +20,6 @@ number that are displayable.
 #include "config/RuntimeConfig.h"
 #include "core/AircraftClassifier.h"
 #include "core/FlightFilter.h"
-#include "adapters/FlightWallFetcher.h"
 #include "utils/TelnetLogger.h"
 
 // Upper bound on aircraft carried per cycle.  Every one is a FlightInfo with
@@ -67,14 +66,41 @@ FlightDataFetcher::FlightDataFetcher(BaseStateVectorFetcher *stateFetcher,
                                      HttpJson               &http,
                                      BaseLogoStore          *logoStore,
                                      AirportNameStore       *airportNames,
-                                     OwnerStore             *owners)
+                                     OwnerStore             *owners,
+                                     AirlineNameStore       *airlineNames,
+                                     AircraftTypeStore      *aircraftTypes)
     : _stateFetcher(stateFetcher), _flightFetcher(flightFetcher), _http(http),
-      _logoStore(logoStore), _airportNames(airportNames), _owners(owners) {}
+      _logoStore(logoStore), _airportNames(airportNames), _owners(owners),
+      _airlineNames(airlineNames), _aircraftTypes(aircraftTypes) {}
 
 void FlightDataFetcher::applyOwner(FlightInfo &f)
 {
     if (_owners && f.icao24.length())
         _owners->getOwner(f.icao24, f.owner);
+}
+
+void FlightDataFetcher::applyAircraftNames(FlightInfo &f)
+{
+    if (!_aircraftTypes || f.aircraft_code.length() == 0)
+        return;
+
+    String key = f.aircraft_code;
+    key.toUpperCase();
+
+    auto it = _typeNames.find(key);
+    if (it == _typeNames.end())
+    {
+        if (_typeNames.size() >= kMaxTypeNames)
+            _typeNames.clear();
+        TypeNames names;
+        _aircraftTypes->getAircraftNames(key, names.shortName, names.fullName);
+        it = _typeNames.emplace(key, names).first;     // a miss is stored too, as empty names
+    }
+
+    if (it->second.shortName.length())
+        f.aircraft_display_name_short = it->second.shortName;
+    if (it->second.fullName.length())
+        f.aircraft_display_name_full = it->second.fullName;
 }
 
 size_t FlightDataFetcher::fetchFlights(std::vector<StateVector> &outStates,
@@ -126,7 +152,6 @@ size_t FlightDataFetcher::fetchFlights(std::vector<StateVector> &outStates,
     // the capacity, so after the first busy cycle this costs nothing.
     outFlights.reserve(std::min(outStates.size(), kMaxPlottedAircraft));
 
-    FlightWallFetcher fw(_http);
     const size_t totalStates = outStates.size();
     size_t stateIdx = 0;
 
@@ -156,6 +181,7 @@ size_t FlightDataFetcher::fetchFlights(std::vector<StateVector> &outStates,
         {
             FlightInfo basic = makeBasicFlight(s, category);
             applyOwner(basic);
+            applyAircraftNames(basic);       // "R44" shows as "Robinson R44", from the local table
             outFlights.push_back(basic);
 
             if (g_config.display_nearest_only && !lookupsExhausted &&
@@ -205,31 +231,23 @@ size_t FlightDataFetcher::fetchFlights(std::vector<StateVector> &outStates,
             if (info.ident.length() == 0)
                 info.ident = s.callsign;
 
-            // Resolve human-readable aircraft type names from the CDN — both the
-            // short form ("A320neo") and the full one ("Airbus A320neo"), which
-            // arrive in the same response, so the full name costs nothing extra.
-            if (info.aircraft_code.length())
-            {
-                String aircraftShort, aircraftFull;
-                if (fw.getAircraftName(info.aircraft_code, aircraftShort, aircraftFull))
-                {
-                    if (aircraftShort.length())
-                        info.aircraft_display_name_short = aircraftShort;
-                    if (aircraftFull.length())
-                        info.aircraft_display_name_full = aircraftFull;
-                }
-            }
+            // Resolve human-readable aircraft type names from the local table — both the
+            // short form ("A320neo") and the full one ("Airbus A320neo").  A type that is
+            // not in the table is shown by its ICAO code.
+            applyAircraftNames(info);
 
-            // Resolve the airline name from the CDN.  adsbdb and hexdb both supply
-            // the registered *owner* when they have nothing better, and that is often a
-            // leasing company ("SMBC Aviation Capital") rather than the airline
-            // actually operating the flight, so the CDN name wins where it has an
-            // entry.  Whatever they gave us stays as the fallback.
-            if (info.operator_icao.length())
+            // Resolve the airline name from the curated table.  adsbdb supplies the
+            // airline's legal name, often too long for the panel ("Scandinavian Airlines
+            // System"), and when it has no route at all, hexdb and adsbdb supply only the
+            // registered *owner*, which is often a leasing company ("SMBC Aviation
+            // Capital") rather than the airline actually flying.  The table is keyed by the
+            // operator code, so it wins wherever it has an entry; whatever the lookups
+            // gave us stays as the fallback.
+            if (_airlineNames && info.operator_icao.length())
             {
-                String airlineFull;
-                if (fw.getAirlineName(info.operator_icao, airlineFull) && airlineFull.length())
-                    info.airline_display_name_full = airlineFull;
+                String airlineName;
+                if (_airlineNames->getAirlineName(info.operator_icao, airlineName))
+                    info.airline_display_name_full = airlineName;
             }
 
             // Resolve short airport names (e.g. "London Heathrow") from the
@@ -287,6 +305,10 @@ size_t FlightDataFetcher::fetchFlights(std::vector<StateVector> &outStates,
             info.registration = s.registration;
         if (info.aircraft_code.length() == 0 && s.aircraft_type.length() > 0)
             info.aircraft_code = s.aircraft_type;
+        // A type that arrived only now (a cached entry from before the feed supplied one)
+        // has no names yet; resolve them.  Free when the type is already remembered.
+        if (info.aircraft_display_name_short.length() == 0 && info.aircraft_code.length() > 0)
+            applyAircraftNames(info);
 
         outFlights.push_back(info);
 

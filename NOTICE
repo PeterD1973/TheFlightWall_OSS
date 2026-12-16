@@ -17,3 +17,10 @@ Apache License, Version 2.0 (see LICENSE):
 The wider project descends from TheFlightWall_OSS by AxisNimble
 (https://github.com/AxisNimble/TheFlightWall_OSS) via the "biohead" fork; see the
 Credits section of README.md.
+
+Aircraft type names are derived in part from OpenFlights (https://openflights.org/data.php),
+whose airport, airline, plane and route databases are made available under the Open
+Database License (ODbL) and whose individual contents are under the Database Contents
+License.  Derived files in this repository, shared under the same licence:
+    tools/data/aircraft_names.csv
+    firmware/data/aircraft.bin

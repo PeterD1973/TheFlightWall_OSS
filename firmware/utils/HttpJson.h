@@ -1,7 +1,7 @@
 #pragma once
 /*
-Purpose: One shared HTTPS+JSON client for the enrichment lookups (adsbdb, hexdb.io
-and the FlightWall CDN).
+Purpose: One shared HTTPS+JSON client for the online lookups (adsb.lol, adsbdb and
+hexdb.io).
 
 Derived from core/HttpJson.{h,cpp} in TheFlightWall_OSS by Charles Schwartz
 (chaim354) — https://github.com/chaim354/TheFlightWall_OSS — licensed under the

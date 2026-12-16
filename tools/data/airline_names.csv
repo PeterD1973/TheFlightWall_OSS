@@ -1,0 +1,180 @@
+# Curated short airline names, shown on the panel and the web page.
+#
+# icao         3-character ICAO airline designator; every logo in firmware/data/logos should have a row
+# name         what is displayed: aim for 15 characters or fewer so it fits beside a logo
+# adsbdb_name  adsbdb.com's name, for reference only; the generator ignores it
+#
+# Edit freely.  tools/seed_name_tables.py airlines appends rows for new logos and never
+# changes a row that is already here.  Regenerate with tools/gen_airline_names.py.
+icao,name,adsbdb_name
+AAL,American,American Airlines
+AAR,Asiana Airlines,Asiana Airlines
+ABX,ABX Air,ABX Air
+ABY,Air Arabia,Air Arabia
+ACA,Air Canada,Air Canada
+AEA,Air Europa,Air Europa
+AEE,Aegean Airlines,Aegean Airlines
+AFL,Aeroflot,Aeroflot Russian Airlines
+AFR,Air France,Air France
+AHY,Azerbaijan,Azerbaijan Airlines
+AIC,Air India,Air India
+AIQ,Thai AirAsia,Thai AirAsia
+ALK,SriLankan,SriLankan Airlines
+AMC,Air Malta,Air Malta
+AMX,Aeromexico,Aeroméxico
+ANA,ANA,All Nippon Airways
+ANE,Air Nostrum,Air Nostrum
+ANZ,Air New Zealand,Air New Zealand
+APK,Air Peace,Air Peace
+ASA,Alaska Airlines,Alaska Airlines
+ASL,Air Serbia,Spurling Aviation
+AUA,Austrian,Austrian Airlines
+AVA,Avianca,"Avianca - Aerovias Nacionales de Colombia, S.A."
+AWC,Titan Airways,Titan Airways
+AXM,AirAsia,AirAsia
+AZA,Alitalia,Alitalia
+AZU,Azul,Azul Brazilian Airlines
+BAW,British Airways,British Airways
+BEL,Brussels,Brussels Airlines
+BOX,AeroLogic,AeroLogic
+BTI,airBaltic,Air Baltic
+BTK,Batik Air,Batik Air
+BWA,Caribbean,Caribbean Airlines
+CAI,Corendon,Corendon Airlines
+CAL,China Airlines,China Airlines
+CCA,Air China,Air China
+CEB,Cebu Pacific,Cebu Pacific
+CES,China Eastern,China Eastern Airlines
+CFE,BA CityFlyer,BA CityFlyer
+CFG,Condor,Condor Flugdienst
+CHH,Hainan Airlines,Hainan Airlines
+CLH,LH CityLine,Lufthansa CityLine
+CLX,Cargolux,Cargolux
+CPA,Cathay Pacific,Cathay Pacific
+CSA,Czech Airlines,Czech Airlines
+CSN,China Southern,China Southern Airlines
+CXA,Xiamen Airlines,Xiamen Airlines
+DAH,Air Algerie,Air Algerie
+DAL,Delta Air Lines,Delta Air Lines
+DHK,DHL Air,DHL Air
+DLA,Air Dolomiti,Air Dolomiti
+DLH,Lufthansa,Lufthansa
+EAG,Emerald Air,Emerald Airlines
+EDW,Edelweiss Air,Edelweiss Air
+EIN,Aer Lingus,Aer Lingus
+EIX,Aer Lingus,Ei Air Exports
+EJU,easyJet Europe,easyJet Europe
+ETD,Etihad Airways,Etihad Airways
+ETH,Ethiopian,Ethiopian Airlines
+EWE,Eurowings,
+EWG,Eurowings,Eurowings
+EXS,Jet2.com,Jet2.com
+EZE,Eastern Airways,Eastern Airways
+EZS,easyJet Swiss,Easyjet Switzerland
+EZY,easyJet,easyJet
+FDB,flydubai,Fly Dubai
+FDX,FedEx Express,FedEx Express
+FDY,Southern Air,Southern Airways Express
+FFT,Frontier,Frontier Airlines
+FIN,Finnair,Finnair
+FPY,PLAY,Compagnie Africaine d'Aviation
+GBA,Gulf Air,Gulf Air Bahrain
+GEC,Lufthansa Cargo,Lufthansa Cargo
+GLO,GOL,Gol Linhas Aéreas Inteligentes
+GTI,Atlas Air,Atlas Air
+HAL,Hawaiian,Hawaiian Airlines
+HVN,Vietnam Air,Vietnam Airlines
+IAW,Iraqi Airways,Iraqi Airways
+IBB,Binter Canarias,Binter Canarias
+IBE,Iberia,Iberia Airlines
+IBS,Iberia Express,Iberia Express
+ICE,Icelandair,Icelandair
+IGO,IndiGo,IndiGo Airlines
+ITY,ITA Airways,ITA Airways
+JAF,TUI fly Belgium,Jetairfly
+JAL,Japan Airlines,Japan Airlines
+JBU,JetBlue,JetBlue Airways
+JJP,Jetstar Japan,Jetstar Japan
+JSA,Jetstar Asia,Jetstar Asia Airways
+JST,Jetstar,Jetstar Airways
+KAC,Kuwait Airways,Kuwait Airways
+KAL,Korean Air,Korean Air
+KLC,KLM Cityhopper,KLM Cityhopper
+KLM,KLM,KLM Royal Dutch Airlines
+KMM,KM Malta,
+KQA,Kenya Airways,Kenya Airways
+KZR,Air Astana,Air Astana
+LAN,LATAM Airlines,LAN Airlines
+LGL,Luxair,Luxair
+LHX,Lufthansa City,City Airlines
+LNI,Lion Air,Lion Mentari Airlines
+LOG,Loganair,Loganair
+LOT,LOT Polish,LOT Polish Airlines
+MAC,Arabia Maroc,Malta Air Charter
+MAS,Malaysia,Malaysia Airlines
+MEA,MEA,Middle East Airlines
+MNB,MNG Airlines,MNG Airlines
+MSR,EgyptAir,Egyptair
+NBT,Norse Atlantic,Norse Atlantic Airways
+NJE,NetJets Europe,NetJets Europe
+NKS,Spirit Airlines,Spirit Airlines
+NOZ,Norwegian,Norwegian Air Shuttle AOC AS
+NPT,West Atlantic,Atlantic Airlines
+OAL,Olympic Air,Olympic Airlines
+OMA,Oman Air,Oman Air
+PAL,Philippine Air,Philippine Airlines
+PGT,Pegasus,Pegasus Airlines
+PIA,PIA,Pakistan International Airlines
+QFA,Qantas,Qantas
+QTR,Qatar Airways,Qatar Airways
+RAM,Royal Air Maroc,Royal Air Maroc
+RJA,Royal Jordanian,Royal Jordanian
+ROU,Rouge,Transportes Aereos I.R. Crusoe
+RUK,Ryanair UK,Ryanair UK
+RYR,Ryanair,Ryanair
+RYS,Buzz,Royal Sky
+SAA,South African,South African Airways
+SAS,SAS,Scandinavian Airlines System
+SCN,SAS Connect,South American Airlines
+SDM,Rossiya,Rossiya - Russian Airlines
+SEJ,SpiceJet,Spicejet
+SHT,BA Shuttle,British Airways Shuttle
+SIA,Singapore Air,Singapore Airlines
+SKW,SkyWest,SkyWest Airlines
+SRR,Star Air,Star Air
+SVA,Saudia,Saudi Arabian Airlines
+SWA,Southwest,Southwest Airlines
+SWR,Swiss,Swiss International Air Lines
+SWT,Swiftair,Swiftair
+SXS,SunExpress,SunExpress
+SZS,SAS Ireland,Scandinavian Airlines Ireland
+TAM,LATAM Brasil,TAM Brazilian Airlines
+TAP,TAP Portugal,TAP Portugal
+TAR,Tunisair,Tunisair
+TAY,ASL Belgium,ASL Airlines Belgium
+TFL,TUI Netherlands,Arkefly
+TGW,Scoot,Tiger Airways
+THA,Thai Airways,Thai Airways International
+THY,Turkish,Turkish Airlines
+TLA,Aer Lingus,Translift Airways
+TOM,TUI Airways,TUI Airways
+TRA,Transavia,Transavia Holland
+TUI,TUIfly,TUIfly
+TVF,Transavia FR,Transavia France
+TVJ,Thai Vietjet,
+TVS,Smartwings,Smart Wings
+UAE,Emirates,Emirates
+UAL,United,United Airlines
+UPS,UPS,United Parcel Service
+UZB,Uzbekistan Air,Uzbekistan Airways
+VIR,Virgin Atlantic,Virgin Atlantic Airways
+VIV,Viva Aerobus,VivaAerobus
+VJC,VietJet Air,VietJet Air
+VJT,VistaJet,Vistajet
+VLG,Vueling,Vueling Airlines
+VOI,Volaris,Volaris
+VOZ,Virgin Aus.,Virgin Australia
+WIF,Wideroe,Wideroe
+WJA,WestJet,WestJet
+WUK,Wizz Air UK,Wizz Air UK
+WZZ,Wizz Air,Wizz Air

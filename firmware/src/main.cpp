@@ -23,6 +23,8 @@ Configuration: UserConfiguration (location/filters/colors), TimingConfiguration 
 #include "adapters/FallbackFlightFetcher.h"
 #include "adapters/LocalLogoStore.h"
 #include "adapters/AirportNameStore.h"
+#include "adapters/AirlineNameStore.h"
+#include "adapters/AircraftTypeStore.h"
 #include "adapters/IataCodeStore.h"
 #include "adapters/OwnerStore.h"
 #include "core/FlightDataFetcher.h"
@@ -34,7 +36,7 @@ Configuration: UserConfiguration (location/filters/colors), TimingConfiguration 
 #include "utils/WifiProvisioner.h"
 #include "config/RuntimeConfig.h"
 
-// One HTTPS client shared by adsb.lol, adsbdb, hexdb.io and the CDN name lookups, so
+// One HTTPS client shared by adsb.lol, adsbdb and hexdb.io, so
 // only a single TLS session (~40 KB of mbedTLS buffers) is ever live on this path.
 static HttpJson                   g_http;
 static OpenSkyFetcher             g_openSky;
@@ -55,6 +57,8 @@ static FallbackFlightFetcher      g_aeroApiFallback(&g_aeroApi, &g_openSkyRoute)
 static FallbackFlightFetcher      g_flightFetcher(&g_adsbdb, &g_aeroApiFallback);
 static LocalLogoStore             g_logoStore;
 static AirportNameStore           g_airportNames;
+static AirlineNameStore           g_airlineNames;
+static AircraftTypeStore          g_aircraftTypes;
 static FlightDataFetcher         *g_fetcher = nullptr;
 static NeoMatrixDisplay g_display;
 
@@ -191,6 +195,11 @@ void setup()
     // mount above.  Failure is non-fatal: names fall back to IATA / ICAO codes.
     g_airportNames.initialize();
 
+    // Airline and aircraft-type name tables, same filesystem.  Failure is non-fatal: an
+    // airline keeps the name its route lookup gave it, and a type shows its ICAO code.
+    g_airlineNames.initialize();
+    g_aircraftTypes.initialize();
+
     // ICAO→IATA table, same filesystem again.  Only the OpenSky route source
     // needs it; failure is non-fatal and leaves ICAO codes on display.
     g_iataCodes.initialize();
@@ -300,7 +309,8 @@ void setup()
                    strlen(g_config.aeroapi_key)       > 0 ? " + AeroAPI fallback"       : "",
                    strlen(g_config.opensky_client_id) > 0 ? " + OpenSky route fallback" : "");
     g_fetcher = new FlightDataFetcher(&g_stateFetcher, &g_flightFetcher, g_http,
-                                      &g_logoStore, &g_airportNames, &g_owners);
+                                      &g_logoStore, &g_airportNames, &g_owners,
+                                      &g_airlineNames, &g_aircraftTypes);
 
     // Force the first fetch to fire on the very first loop() iteration rather
     // than waiting a full FETCH_INTERVAL_SECONDS from boot.
