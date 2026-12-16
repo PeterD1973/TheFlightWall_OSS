@@ -104,9 +104,12 @@ private:
     int              _lastStatus = -1;
     bool             _lastDnsFailed = false;
     bool             _lastTlsAllocFailed = false;
+    bool             _lastNetworkDown    = false;
     String           _lastHost;       // host of the previous request, for stale-socket detection
 
-    static bool    resolveHost(const String &host);
+    static bool     resolveHost(const String &host);
+    static String   bareHost(const String &host);      // without any ":port"
+    static uint16_t portOf(const String &url);
 
     HttpJsonResult attempt(const String &url, JsonDocument &doc,
                            const JsonDocument *filter, const HttpJsonOptions &opts);

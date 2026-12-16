@@ -59,16 +59,18 @@ public:
 
         // Both sources sit behind the same resolver.  If the lookup is what failed,
         // the other one would fail the same way, so skip it: it saves a frozen loop.
-        if (DnsHealth::lookupsFailing())
+        // Same when the probes found the link or the internet down: the other source
+        // sits behind the same network.
+        if (DnsHealth::lookupsFailing() || DnsHealth::networkDownWithin(kRecentFailureMs))
         {
-            Log.printf("InternetStateFetcher: %s failed and DNS is down — not trying %s\n",
+            Log.printf("InternetStateFetcher: %s failed and the network is down — not trying %s\n",
                        name(chosen), name(other));
             return false;
         }
 
         // Likewise for memory: a TLS session that has just not fitted will not fit for
         // the other source a moment later either.
-        if (TlsHealth::allocFailedWithin(kAllocFailSkipMs))
+        if (TlsHealth::allocFailedWithin(kRecentFailureMs))
         {
             Log.printf("InternetStateFetcher: %s failed for lack of TLS memory — not trying %s\n",
                        name(chosen), name(other));
@@ -81,9 +83,9 @@ public:
     }
 
 private:
-    // How recent an allocation failure must be to count as this fetch's (a fetch,
+    // How recent a TLS-memory or network failure must be to count as this fetch's (a fetch,
     // retries included, takes a few seconds).
-    static constexpr uint32_t kAllocFailSkipMs = 10000;
+    static constexpr uint32_t kRecentFailureMs = 10000;
 
     OpenSkyFetcher &_openSky;
     AdsbLolFetcher &_adsbLol;

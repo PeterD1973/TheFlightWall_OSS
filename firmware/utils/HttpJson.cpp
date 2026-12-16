@@ -17,10 +17,24 @@ String HttpJson::hostOf(const String &url)
     return (end < 0) ? url.substring(start) : url.substring(start, end);
 }
 
-bool HttpJson::resolveHost(const String &host)
+String HttpJson::bareHost(const String &host)
 {
     const int colon = host.indexOf(':');     // hostOf() keeps a ":port" suffix
-    return DnsHealth::resolve((colon < 0 ? host : host.substring(0, colon)).c_str());
+    return colon < 0 ? host : host.substring(0, colon);
+}
+
+uint16_t HttpJson::portOf(const String &url)
+{
+    const String host  = hostOf(url);
+    const int    colon = host.indexOf(':');
+    if (colon >= 0)
+        return (uint16_t)host.substring(colon + 1).toInt();
+    return url.startsWith("https") ? 443 : 80;
+}
+
+bool HttpJson::resolveHost(const String &host)
+{
+    return DnsHealth::resolve(bareHost(host).c_str());
 }
 
 HttpJsonResult HttpJson::getJson(const String          &url,
@@ -52,6 +66,7 @@ HttpJsonResult HttpJson::getJson(const String          &url,
     _lastHost = host;
     _lastDnsFailed      = false;
     _lastTlsAllocFailed = false;
+    _lastNetworkDown    = false;
 
     // Resolve first, unless a live socket makes it unnecessary.  HTTPClient reports a
     // failed lookup as an ordinary "connect failed", which the retry below would then
@@ -87,8 +102,21 @@ HttpJsonResult HttpJson::getJson(const String          &url,
         // way, so flushing the cache from here is no less safe.)
         //
         // Not when the connect failed for lack of memory: nothing has changed on the
-        // heap a few milliseconds later, so the retries would only fail again.
+        // heap a few milliseconds later, so the retries would only fail again.  Nor when
+        // the network itself is down: a fresh lookup of the same host cannot fix that,
+        // and each retry would cost a handshake timeout.  Whether it is is checked
+        // once, here, rather than after every retry.
+        bool networkOk = true;
+        if (result == HttpJsonResult::Failed &&
+            _lastStatus == HTTPC_ERROR_CONNECTION_REFUSED && !_lastTlsAllocFailed)
+        {
+            networkOk = DnsHealth::networkOkAfterConnectFailure(bareHost(host).c_str(),
+                                                                portOf(url));
+            _lastNetworkDown = !networkOk;
+        }
+
         for (uint8_t i = 0; i < opts.connectRetries &&
+                            networkOk &&
                             result == HttpJsonResult::Failed &&
                             !_lastTlsAllocFailed &&
                             _lastStatus == HTTPC_ERROR_CONNECTION_REFUSED; ++i)
@@ -107,7 +135,9 @@ HttpJsonResult HttpJson::getJson(const String          &url,
         }
     }
 
-    if (breaker)
+    // A dead link says nothing about the host, so it does not count against the breaker
+    // (which would otherwise sit open for a minute after the link came back).
+    if (breaker && !_lastNetworkDown)
     {
         if (result == HttpJsonResult::Failed)
         {
@@ -168,11 +198,21 @@ HttpJsonResult HttpJson::attempt(const String &url, JsonDocument &doc,
             // a handshake failure from an address that simply does not answer.
             char tls[80] = "";
             const int tlsErr = _secure.lastError(tls, sizeof(tls));
-            Log.printf("HttpJson: %s for %s (max block %u)",
+            // Say which address was tried: adsb.lol round-robins across several servers,
+            // and one that is down looks like any other connect failure.  The lookup is
+            // answered from lwIP's cache, since the connect has just used it.
+            String tried;
+            if (code == HTTPC_ERROR_CONNECTION_REFUSED)
+            {
+                IPAddress ip;
+                if (WiFi.hostByName(bareHost(hostOf(url)).c_str(), ip))
+                    tried = String(" [") + ip.toString() + "]";
+            }
+            Log.printf("HttpJson: %s for %s%s (max block %u)",
                        code == HTTPC_ERROR_CONNECTION_REFUSED
                            ? "connect failed"
                            : HTTPClient::errorToString(code).c_str(),
-                       url.c_str(), (unsigned)ESP.getMaxAllocHeap());
+                       url.c_str(), tried.c_str(), (unsigned)ESP.getMaxAllocHeap());
             if (tlsErr != 0)
                 Log.printf(" — TLS error %d: %s", tlsErr, tls);
             Log.println();

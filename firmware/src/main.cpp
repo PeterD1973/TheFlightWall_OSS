@@ -272,6 +272,11 @@ void setup()
     if (g_wifiSsid.length() > 0)
     {
         WiFi.mode(WIFI_STA);
+        // The core defaults to modem power-save, which lets the radio sleep between the
+        // access point's beacons.  On this mains-powered wall that saves nothing, and
+        // a link has been seen reporting "connected" at -34 dBm while carrying no traffic
+        // and not answering ping.  The setting is kept across reconnects.
+        WiFi.setSleep(false);
         g_display.displayMessage(String("WiFi: ") + g_wifiSsid);
         WiFi.begin(g_wifiSsid.c_str(), g_wifiPass.c_str());
         Log.print("Connecting to WiFi");
@@ -346,6 +351,7 @@ static bool ensureWiFi()
 
     WiFi.disconnect(true);
     delay(200);
+    WiFi.setSleep(false);        // disconnect(true) powers the radio down; see setup()
     WiFi.begin(g_wifiSsid.c_str(), g_wifiPass.c_str());
 
     for (int i = 0; i < 40 && WiFi.status() != WL_CONNECTED; ++i)
