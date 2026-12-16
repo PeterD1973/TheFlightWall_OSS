@@ -15,7 +15,7 @@ namespace TimingConfiguration
     static const uint32_t LOCAL_ADSB_TIMEOUT_MS =  5000;  // tar1090 on LAN
     static const uint32_t AEROAPI_TIMEOUT_MS    =  8000;  // FlightAware AeroAPI
     static const uint32_t OPENSKY_TIMEOUT_MS    = 15000;  // OpenSky OAuth token + state vectors
-    static const uint32_t ENRICHMENT_TIMEOUT_MS =  8000;  // adsbdb, hexdb.io and the FlightWall CDN (HttpJson)
+    static const uint32_t ENRICHMENT_TIMEOUT_MS =  8000;  // adsbdb and hexdb.io (HttpJson)
     static const uint32_t ADSBLOL_TIMEOUT_MS    = 15000;  // adsb.lol position feed: tens of KB over TLS
     // adsb.lol round-robins across four servers, one of which has been seen accepting the
     // TCP connection and then never answering the TLS hello, costing the whole handshake

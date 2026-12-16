@@ -103,8 +103,8 @@ HttpJsonResult HexDbFetcher::lookupAircraft(const String &icao24, FlightInfo &ou
     JsonFields::fillIfEmpty(out.aircraft_code, doc["ICAOTypeCode"]);
     JsonFields::fillIfEmpty(out.operator_icao, doc["OperatorFlagCode"]);
 
-    // RegisteredOwners is a fallback display name — FlightWallFetcher will
-    // overwrite it with the CDN name if operator_icao resolves.
+    // RegisteredOwners is a fallback display name — FlightDataFetcher overwrites it
+    // with the curated airline name when operator_icao is in AirlineNameStore.
     JsonFields::fillIfEmpty(out.airline_display_name_full, doc["RegisteredOwners"]);
     return r;
 }
