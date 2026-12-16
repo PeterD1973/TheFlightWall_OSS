@@ -10,7 +10,9 @@ Modified for this project: lives in utils/; reports 404 separately from failure;
 retries once on a stale keep-alive socket; falls back to a buffered read when the
 body is chunked (hexdb.io's /aircraft endpoint sometimes is, and getStream() would
 hand the chunk framing to the JSON parser); takes an optional CircuitBreaker;
-logs through Log rather than Serial; takes its timeouts from TimingConfiguration.
+logs through Log rather than Serial; takes its timeouts from TimingConfiguration;
+accepts extra request headers; and can hand the body to a callback as it arrives
+(getStreamed) instead of parsing it as one JSON document.
 
 Why one client: every HTTPS connection needs ~40 KB of mbedTLS buffers, allocated
 at connect and freed at stop().  On a fragmented heap a second concurrent session
@@ -25,6 +27,7 @@ when a pass is finished so the buffers are not held while idle.
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
+#include <functional>
 #include "config/TimingConfiguration.h"
 #include "utils/CircuitBreaker.h"
 
@@ -35,6 +38,17 @@ enum class HttpJsonResult : uint8_t
     Failed,     // anything else: transport error, other HTTP status, bad body,
                 // or the breaker is open.  Transient — worth retrying later.
 };
+
+// One extra request header.  Both strings must outlive the request.
+struct HttpHeader
+{
+    const char *name;
+    const char *value;
+};
+
+// Receives the response body in pieces, in order, as it arrives.  The chunk is only valid
+// for the duration of the call.
+typedef void (*HttpBodySink)(void *ctx, const uint8_t *data, size_t len);
 
 // Per-request settings.  The defaults suit the small enrichment lookups.
 struct HttpJsonOptions
@@ -53,6 +67,11 @@ struct HttpJsonOptions
     // the daily request limit; without one the request goes out anonymously).  The
     // caller passes a key cleaned by sanitizeApiKey().  Never logged.
     const char *apiKey           = nullptr;
+
+    // Further request headers, sent after Accept.  Not User-Agent: HTTPClient writes that
+    // one itself and silently drops it here, so use `userAgent`.
+    const HttpHeader *extraHeaders     = nullptr;
+    uint8_t           extraHeaderCount = 0;
 
     // Time allowed for the TLS handshake, in seconds; 0 keeps the default
     // (TimingConfiguration::TLS_HANDSHAKE_TIMEOUT_SECONDS).  A server that accepts the
@@ -79,6 +98,18 @@ public:
                            const JsonDocument    *filter  = nullptr,
                            CircuitBreaker        *breaker = nullptr,
                            const HttpJsonOptions &opts    = HttpJsonOptions());
+
+    // As getJson(), but the body is handed to `sink` in order as it arrives rather than
+    // parsed, for replies too large to hold whole or not shaped as one document.  The
+    // framing (Content-Length or chunked) is decoded first, so the sink sees body bytes
+    // only.  Ok means the whole body was delivered; a reply cut short is Failed, and the
+    // sink may already have seen part of it.  There is no 404-versus-failure nuance
+    // beyond getJson's: a 404 is NotFound with nothing delivered.
+    HttpJsonResult getStreamed(const String          &url,
+                               HttpBodySink           sink,
+                               void                  *sinkCtx,
+                               CircuitBreaker        *breaker = nullptr,
+                               const HttpJsonOptions &opts    = HttpJsonOptions());
 
     // Status of the last request: the HTTP code, a negative HTTPClient error for a
     // transport failure, or -1 when the request was skipped.
@@ -108,7 +139,12 @@ private:
 
     static bool    resolveHost(const String &host);
 
-    HttpJsonResult attempt(const String &url, JsonDocument &doc,
-                           const JsonDocument *filter, const HttpJsonOptions &opts);
+    // Reads the body of a 200 reply.  False when it could not be read or understood.
+    using BodyReader = std::function<bool(HTTPClient &)>;
+
+    HttpJsonResult request(const String &url, CircuitBreaker *breaker,
+                           const HttpJsonOptions &opts, const BodyReader &readBody);
+    HttpJsonResult attempt(const String &url, const HttpJsonOptions &opts,
+                           const BodyReader &readBody);
     static String  hostOf(const String &url);
 };
