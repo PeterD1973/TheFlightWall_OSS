@@ -61,7 +61,6 @@ static void applyDefaults(RuntimeConfig &c)
     c.aeroapi_key[sizeof(c.aeroapi_key) - 1] = '\0';
     sanitizeApiKey(APIConfiguration::ADSBLOL_API_KEY, c.adsblol_key, sizeof(c.adsblol_key));
 
-    c.opensky_priority               = false;
     c.position_source                = POSITION_SOURCE_ADSBLOL;
     c.min_altitude_ft                = 100;
     c.show_military                  = false;
@@ -130,7 +129,6 @@ void loadConfig()
     }
     g_config.show_weather           = p.getBool("show_wx", g_config.show_weather);
 
-    g_config.opensky_priority              = p.getBool("osky_pri",  g_config.opensky_priority);
     g_config.position_source               = (uint8_t)p.getUInt("pos_src", g_config.position_source);
     g_config.position_source = resolvePositionSource(g_config.position_source);
     g_config.min_altitude_ft               = p.getInt("min_alt",   g_config.min_altitude_ft);
@@ -206,7 +204,8 @@ void saveConfig()
     p.remove("utc_off");              // superseded by the zone; see loadConfig()
     p.putBool("show_wx",  g_config.show_weather);
 
-    p.putBool("osky_pri",  g_config.opensky_priority);
+    if (p.isKey("osky_pri"))
+        p.remove("osky_pri");         // the OpenSky route priority setting is gone
     p.putUInt("pos_src",   g_config.position_source);
     p.putInt("min_alt",    g_config.min_altitude_ft);
     p.putBool("show_mil",  g_config.show_military);

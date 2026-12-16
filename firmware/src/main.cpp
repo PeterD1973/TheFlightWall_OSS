@@ -20,7 +20,6 @@ Configuration: UserConfiguration (location/filters/colors), TimingConfiguration 
 #include "adapters/AeroAPIFetcher.h"
 #include "adapters/AdsbdbFetcher.h"
 #include "adapters/HexDbFetcher.h"
-#include "adapters/OpenSkyRouteFetcher.h"
 #include "adapters/FallbackFlightFetcher.h"
 #include "adapters/LocalLogoStore.h"
 #include "adapters/AirportNameStore.h"
@@ -62,15 +61,14 @@ static AdsbdbFetcher              g_adsbdb(g_http, g_hexDb, &g_airportNames);
 static AeroAPIFetcher             g_aeroApi;
 static IataCodeStore              g_iataCodes;
 static OwnerStore                 g_owners;
-static OpenSkyRouteFetcher        g_openSkyRoute(g_openSky, g_iataCodes);
-// Chain: adsbdb (hexdb for its gaps) → AeroAPI (if key set) → OpenSky flights endpoint (if creds set)
-// Each level closes the HTTPS session it has been using before the next one opens its
-// own: adsbdb/hexdb share g_http, AeroAPI keeps its connection alive, and OpenSky opens
-// a client of its own — two live sessions at once do not fit in the heap.
-static FallbackFlightFetcher      g_aeroApiFallback(&g_aeroApi, &g_openSkyRoute,
-                                                    []() { g_aeroApi.close(); });
-static FallbackFlightFetcher      g_flightFetcher(&g_adsbdb, &g_aeroApiFallback,
-                                                  []() { g_http.close(); });
+// Chain: adsbdb (hexdb for its gaps) → AeroAPI (if key set).  Each closes its HTTPS session
+// when it is done with it, since two live sessions at once do not fit in the heap: g_http (adsbdb
+// and hexdb) before AeroAPI opens its own, and AeroAPI's after it, before the next flight's adsbdb
+// lookup.  (OpenSky's flights endpoint is not a route source: it is updated by a nightly batch,
+// so it only knows yesterday's flights.)
+static FallbackFlightFetcher      g_flightFetcher(&g_adsbdb, &g_aeroApi,
+                                                  []() { g_http.close(); },
+                                                  []() { g_aeroApi.close(); });
 static LocalLogoStore             g_logoStore;
 static AirlineNameStore           g_airlineNames;
 static AircraftTypeStore          g_aircraftTypes;
@@ -194,17 +192,6 @@ void setup()
     loadConfig();
     applyTimezone();      // local time (clock screen, night mode, log timestamps) follows the saved zone
 
-    // Reconfigure the flight-fetcher chain based on the saved priority setting.
-    // Default:          adsbdb (+ hexdb for its gaps) → AeroAPI → OpenSky
-    // opensky_priority: OpenSky → AeroAPI → adsbdb (+ hexdb)
-    if (g_config.opensky_priority)
-    {
-        g_aeroApiFallback.setPrimary(&g_aeroApi);
-        g_aeroApiFallback.setSecondary(&g_adsbdb);
-        g_flightFetcher.setPrimary(&g_openSkyRoute);
-        g_flightFetcher.setSecondary(&g_aeroApiFallback);
-    }
-
     g_display.initialize();
     g_display.displayMessage(String("FlightWall"));
 
@@ -326,13 +313,8 @@ void setup()
     // with hexdb.io filling whatever fields it lacks.  AeroAPI is used only as a
     // fallback when neither has a route for a callsign, and only when a key has
     // been saved via the web config UI.
-    if (g_config.opensky_priority)
-        Log.printf("Flight enrichment: OpenSky primary%s + adsbdb/hexdb fallback\n",
-                   strlen(g_config.aeroapi_key) > 0 ? " + AeroAPI" : "");
-    else
-        Log.printf("Flight enrichment: adsbdb.com primary (hexdb.io fills gaps)%s%s\n",
-                   strlen(g_config.aeroapi_key)       > 0 ? " + AeroAPI fallback"       : "",
-                   strlen(g_config.opensky_client_id) > 0 ? " + OpenSky route fallback" : "");
+    Log.printf("Flight enrichment: adsbdb.com primary (hexdb.io fills gaps)%s\n",
+               strlen(g_config.aeroapi_key) > 0 ? " + AeroAPI fallback" : "");
     g_fetcher = new FlightDataFetcher(&g_stateFetcher, &g_flightFetcher, g_http,
                                       &g_logoStore, &g_airportNames, &g_owners,
                                       &g_airlineNames, &g_aircraftTypes);

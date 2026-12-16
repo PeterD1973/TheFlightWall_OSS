@@ -249,7 +249,6 @@ void WebConfig::handleGetConfig(WiFiClient &c)
     // transmitted back to the browser, but a "***" sentinel signals they are set.
     doc["opensky_client_id"]     = String(g_config.opensky_client_id);
     doc["opensky_client_secret"] = (strlen(g_config.opensky_client_secret) > 0) ? "***" : "";
-    doc["opensky_priority"]      = g_config.opensky_priority;
     doc["position_source"]       = g_config.position_source;
     doc["aeroapi_key"]           = (strlen(g_config.aeroapi_key)           > 0) ? "***" : "";
     doc["adsblol_key"]           = (strlen(g_config.adsblol_key)           > 0) ? "***" : "";
@@ -334,7 +333,6 @@ void WebConfig::handlePostConfig(WiFiClient &c, const Req &r)
             strncpy(g_config.timezone, tz, sizeof(g_config.timezone) - 1);
     }
 
-    g_config.opensky_priority              = doc["opensky_priority"]              | g_config.opensky_priority;
     {
         // Clamp to a known source so a bad value cannot leave the wall with none.
         const int src = doc["position_source"] | (int)g_config.position_source;
@@ -691,7 +689,6 @@ FW_TIMEZONE_LIST(FW_TZ_OPTION)
 "<input id=\"opensky_client_id\" autocomplete=\"off\" spellcheck=\"false\" placeholder=\"From OpenSky developer settings\"></div>"
 "<div class=\"f\"><label>OpenSky Client Secret</label>"
 "<input type=\"password\" id=\"opensky_client_secret\" autocomplete=\"new-password\" placeholder=\"Not set\"></div>"
-"<label class=\"ck\"><input type=\"checkbox\" id=\"opensky_priority\">Prioritise OpenSky for route lookup (takes effect after restart)</label>"
 "<div class=\"f\"><label>AeroAPI Key</label>"
 "<input type=\"password\" id=\"aeroapi_key\" autocomplete=\"new-password\" placeholder=\"Not set\"></div>"
 "<div class=\"f\"><label>adsb.lol API key <small>(optional; blank = anonymous requests)</small></label>"
@@ -753,7 +750,7 @@ FW_TIMEZONE_LIST(FW_TZ_OPTION)
 "'night_brightness','panel_color_order','position_source'].forEach(function(k){d[k]=parseInt(document.getElementById(k).value);});"
 "['display_nearest_only','show_military','show_ga','display_border','show_flight_number_with_logo',"
 "'show_aircraft_type','show_aircraft_registration','swap_aircraft_type_reg',"
-"'display_flip','night_mode_enabled','opensky_priority','show_weather'].forEach(function(k){d[k]=document.getElementById(k).checked;});"
+"'display_flip','night_mode_enabled','show_weather'].forEach(function(k){d[k]=document.getElementById(k).checked;});"
 "d.screen_facing=document.getElementById('screen_facing').value;"
 "var vsel=document.querySelector('input[name=display_view]:checked');"
 "d.display_view=vsel?parseInt(vsel.value):0;"

@@ -93,11 +93,12 @@ Each airline flight is looked up once and the answer cached (30 minutes by defau
 
 **Which route is believed.** adsbdb and hexdb both store one route per callsign, so a callsign flown on a different sector last week shows last week's route today (an adsbdb entry for `LOG28CG` said Manchester to Newquay when the flight was Isle of Man to Manchester; `DAL229` showed Cincinnati for Detroit). On 262 live flights the two sources agreed on 59%, and where they disagreed adsbdb's route did not fit the aircraft's position about ten times as often as hexdb's. So the firmware checks each route against where the aircraft is (`firmware/core/RoutePlausibility.h`): a route fits if the aircraft is near the line between its airports and not flying away from the destination (the heading half of that is ignored within 50 km of either airport, where aircraft are in the circuit, a departure turn or a hold and can point anywhere). A route both sources give is used; where they differ, the one that fits wins, and hexdb's if both fit; hexdb's multi-leg rotations (`EGKK-EHAM-EGKK`) are searched for the leg the aircraft is on. A route that fits neither is dropped and the flight shows `No route`. The check needs the airport positions in `airports.bin` and costs one more request per new flight; an airport that is not in the table leaves its route unchecked, as before. Set `kCrossCheckRoutes` to `false` in `AdsbdbFetcher.h` to go back to hexdb only when adsbdb has no route.
 3. **FlightAware AeroAPI** — only when neither has a route, and only if a key is set.
-4. **OpenSky flights endpoint** — only if OpenSky credentials are set.
+
+OpenSky is a position source only, not a route source. Its flights endpoint is updated by a nightly batch and only knows flights from the previous day or earlier, so for an aircraft in the air it returns yesterday's leg, usually with no arrival airport, and it was almost never useful. It used to be a last-resort route source, and an option to put it first; both are gone, and a saved *Prioritise OpenSky* setting is ignored.
 
 Keys and credentials (OpenSky, AeroAPI, adsb.lol) start from `config/APIConfiguration.h` and can be changed on the config page. A saved value replaces the header's, and a saved key shows as dots: leave it alone to keep it, or empty the box and save to remove it. A removed key stays removed; it does not fall back to the header.
 
-Ticking *Prioritise OpenSky for route lookup* in the web UI (it takes effect after a restart) reverses the order (OpenSky → AeroAPI → adsbdb/hexdb). What reaches the display is unchanged by the choice of source: the same fields, in the same formats and units, with the flight shown by its callsign as before.
+What reaches the display is unchanged by the choice of position source: the same fields, in the same formats and units, with the flight shown by its callsign as before.
 
 If the position feed already supplied an aircraft's registration **and** type (tar1090 and adsb.lol usually do), the aircraft lookup is skipped for that flight and the feed's values are used; if it supplied only one, the lookup still runs for the other. The airframe's registered operator is then not fetched, so the airline comes from the route lookup or the callsign prefix instead. Each lookup logs which source supplied the route and the aircraft (`[route:adsbdb aircraft:hexdb]`, or `aircraft:feed`), and when hexdb was used, the running fallback counts since boot, so you can see the real rate on your own wall. A source that fails three times in a row is paused for a minute; an "unknown flight" answer (HTTP 404) is not a failure and does not count towards that.
 
@@ -153,9 +154,9 @@ The table lives in the filesystem rather than the firmware binary deliberately: 
 
 ### Airport IATA codes
 
-Airport codes come in two forms and the firmware has to translate both ways. The OpenSky flights endpoint returns ICAO codes (`EGLL`), but the display prefers the shorter IATA codes (`LHR`). Flightradar24, the optional position source, returns IATA codes only, while the airport name and position tables above are keyed by ICAO.
+Airport codes come in two forms and the firmware has to translate both ways. The display prefers the shorter IATA codes (`LHR`), while the airport tables are keyed by ICAO (`EGLL`). Flightradar24, the optional position source, returns IATA codes only, while the airport name and position tables above are keyed by ICAO.
 
-One LittleFS table serves both, at `firmware/data/iata.bin` — about 8,000 airports, ~70 KB — read by `firmware/adapters/IataCodeStore`. The records are sorted by ICAO and binary searched in place, as the airport names are. Appended after them is an index of 2-byte record numbers sorted by IATA, so the reverse lookup binary searches the index and reads each probe's record, rather than costing a second copy of the table (16 KB instead of ~55 KB). `OpenSkyRouteFetcher` uses the ICAO-to-IATA direction; `FlightDataFetcher` uses the IATA-to-ICAO direction for a Flightradar24 route. A miss either way just leaves the code you already had on display. The format is documented in `firmware/core/IataTable.h`, which is Arduino-free and tested on the host in `test/test_iatatable`.
+One LittleFS table serves both, at `firmware/data/iata.bin` — about 8,000 airports, ~70 KB — read by `firmware/adapters/IataCodeStore`. The records are sorted by ICAO and binary searched in place, as the airport names are. Appended after them is an index of 2-byte record numbers sorted by IATA, so the reverse lookup binary searches the index and reads each probe's record, rather than costing a second copy of the table (16 KB instead of ~55 KB). `FlightDataFetcher` uses the IATA-to-ICAO direction for a Flightradar24 route; the ICAO-to-IATA direction served the OpenSky route lookup and has no caller in the firmware now. A miss either way just leaves the code you already had on display. The format is documented in `firmware/core/IataTable.h`, which is Arduino-free and tested on the host in `test/test_iatatable`.
 
 It is checked in, and regenerated the same way as the others:
 
@@ -218,7 +219,7 @@ main.cpp
 ### Data flow (each fetch cycle)
 
 1. `FallbackStateVectorFetcher` fetches nearby aircraft positions — local ADS-B first, then the internet source chosen in the config (adsb.lol, OpenSky or, opt-in, Flightradar24).
-2. `FlightDataFetcher` enriches each callsign: adsbdb (then hexdb.io, AeroAPI, OpenSky) for route/airline/aircraft, `AircraftTypeStore` and `AirlineNameStore` for aircraft type and airline names, `AirportNameStore` for airport names, `LocalLogoStore` for the airline logo bitmap.  Results are cached in RAM (default 30 min) to minimise API calls.
+2. `FlightDataFetcher` enriches each callsign: adsbdb (then hexdb.io, AeroAPI) for route/airline/aircraft, `AircraftTypeStore` and `AirlineNameStore` for aircraft type and airline names, `AirportNameStore` for airport names, `LocalLogoStore` for the airline logo bitmap.  Results are cached in RAM (default 30 min) to minimise API calls.
 3. `NeoMatrixDisplay` cycles through the enriched `FlightInfo` list, rendering one card per `display_cycle_seconds`.
 
 ---
@@ -247,14 +248,14 @@ All settings in the header files serve as **compile-time defaults**. On first bo
 - **`InternetStateFetcher`** — Picks adsb.lol, OpenSky or Flightradar24 each fetch from the *Internet position source* setting, and falls back (adsb.lol for Flightradar24; never Flightradar24 for anything else) when the other can work.
 - **`FallbackStateVectorFetcher`** — Wraps primary + secondary fetcher; tracks which source was used last cycle so `main.cpp` can apply the appropriate fetch interval.
 - **`AdsbdbFetcher`** — Primary enrichment. adsbdb.com `/v0/callsign/{callsign}` for route and airline, `/v0/aircraft/{icao24}` for registration, type and operator; calls `HexDbFetcher` for any field it did not get. Derived from [chaim354/TheFlightWall_OSS](https://github.com/chaim354/TheFlightWall_OSS).
-- **`HexDbFetcher`** — hexdb.io aircraft and route lookups, with a bounded airport ICAO→IATA cache. The fallback behind `AdsbdbFetcher`, and a complete fetcher in its own right when OpenSky has priority.
+- **`HexDbFetcher`** — hexdb.io aircraft and route lookups, with a bounded airport ICAO→IATA cache. The fallback behind `AdsbdbFetcher`.
 - **`AeroAPIFetcher`** — HTTPS GET `/flights/{ident}`; returns route, operator codes, aircraft type, and registration.
 - **`NameTableStore`** — The device side of the name tables (`core/NameTable.h` holds the Arduino-free format and binary search). Validates `airlines.bin` / `aircraft.bin` once at startup and resolves a key with ~log2(count) seeks. A missing table just means lookups miss.
 - **`AirlineNameStore`** — ICAO airline code to a curated short name ("BAW" to "British Airways"), from `/airlines.bin`. Takes precedence over the name adsbdb returns.
 - **`AircraftTypeStore`** — ICAO aircraft type to a short and a full name ("A20N" to "A320neo" / "Airbus A320neo"), from `/aircraft.bin`.
 - **`LocalLogoStore`** — Loads pre-dithered 32×32 RGB565 bitmaps from LittleFS. One `.bin` file per airline ICAO code. No network call.
 - **`AirportNameStore`** — Binary searches `/airports.bin` in LittleFS for an ICAO airport code's display name. No network call.
-- **`IataCodeStore`** — Binary searches `/iata.bin` in LittleFS to turn an ICAO airport code into its IATA code (for the OpenSky route source) or an IATA code into its ICAO code (through the table's IATA index). No network call.
+- **`IataCodeStore`** — Binary searches `/iata.bin` in LittleFS to turn an ICAO airport code into its IATA code or an IATA code into its ICAO code (through the table's IATA index; the second direction is the one in use, for Flightradar24 routes). No network call.
 
 ### Core
 - **`FlightDataFetcher`** — Orchestrates the full enrichment pipeline. Manages the in-RAM cache, applies live telemetry from the current state vector (altitude, speed, heading, vertical rate, distance, bearing), and fills registration/type from the local ADS-B source when AeroAPI doesn't provide them.
