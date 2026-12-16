@@ -20,6 +20,7 @@ static const std::map<std::string, GeoPoint> kAirports = {
     {"LFPG", {49.01,  2.55}},  {"KDTW", {42.21, -83.35}}, {"KCVG", {39.05, -84.67}},
     {"EGKK", {51.15, -0.19}},  {"EHAM", {52.31,  4.76}},  {"EGPH", {55.95, -3.37}},
     {"LTCI", {39.97, 43.88}},  {"LTFM", {41.26, 28.74}},  {"EGLL", {51.47, -0.46}},
+    {"EDDM", {48.35, 11.79}},
 };
 
 static const AirportLookup kLookup = [](const std::string &icao, GeoPoint &out) {
@@ -161,6 +162,36 @@ void test_no_routes_at_all_is_none()
         chooseRoute(nullptr, {}, at(52.0, 1.5), 60, kLookup).source);
 }
 
+void test_baw32j_just_after_departure_on_the_wrong_side_of_the_airport_is_not_rejected()
+{
+    // BAW32J, Heathrow -> Munich, about 6 km due west of Heathrow climbing out on runway 27,
+    // so heading west with Munich almost directly behind it.  The heading test read that as
+    // "flying away from the destination" and threw the route out.  Near either end of a route
+    // the aircraft is in the circuit or a departure turn, and its heading says nothing.
+    const RouteLeg adsbdb{"EGLL", "EHAM"};               // a stale route for the callsign
+    const Choice c = chooseRoute(&adsbdb, parseLegs("EGLL-EDDM"), at(51.47, -0.55), 270, kLookup);
+    TEST_ASSERT_EQUAL(Source::Hexdb, c.source);
+    TEST_ASSERT_EQUAL_STRING("EDDM", c.leg.destination.c_str());
+}
+
+void test_an_arrival_stacked_or_turning_near_its_destination_is_not_rejected_for_heading()
+{
+    // The same thing at the other end: 25 km from Heathrow heading away from it while in the hold.
+    const RouteLeg adsbdb{"EDDM", "EGLL"};
+    const Choice c = chooseRoute(&adsbdb, parseLegs("EHAM-EGLL"), at(51.6, 0.0), 40, kLookup);
+    TEST_ASSERT_EQUAL(Source::Hexdb, c.source);
+    TEST_ASSERT_EQUAL_STRING("EGLL", c.leg.destination.c_str());
+}
+
+void test_heading_is_still_judged_once_the_aircraft_is_clear_of_both_airports()
+{
+    // 150 km west of Heathrow heading west, with Munich behind it: the route is not the one
+    // being flown, and with two routes to choose between it is not believed.
+    const RouteLeg adsbdb{"EGLL", "EHAM"};
+    const Choice c = chooseRoute(&adsbdb, parseLegs("EGLL-EDDM"), at(51.4, -2.6), 270, kLookup);
+    TEST_ASSERT_EQUAL(Source::None, c.source);
+}
+
 void test_geometry()
 {
     // Manchester to Heathrow is about 243 km, bearing about 149 degrees.
@@ -187,6 +218,9 @@ int main(int, char **)
     RUN_TEST(test_unknown_airports_or_position_never_reject_a_route);
     RUN_TEST(test_hexdb_alone_with_nothing_to_judge_it_by_uses_the_first_leg);
     RUN_TEST(test_no_routes_at_all_is_none);
+    RUN_TEST(test_baw32j_just_after_departure_on_the_wrong_side_of_the_airport_is_not_rejected);
+    RUN_TEST(test_an_arrival_stacked_or_turning_near_its_destination_is_not_rejected_for_heading);
+    RUN_TEST(test_heading_is_still_judged_once_the_aircraft_is_clear_of_both_airports);
     RUN_TEST(test_geometry);
     return UNITY_END();
 }
