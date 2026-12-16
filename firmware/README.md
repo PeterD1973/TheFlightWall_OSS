@@ -59,12 +59,28 @@ Where the aircraft positions come from, in order:
 2. **An internet source**, chosen by *Internet position source* on the config page, which takes effect on the next fetch with no restart:
    - **adsb.lol** (the default) — a community aggregator with an open API; no account or key needed (500 requests/day per IP). An optional key, from [adsb.lol/mmb](https://www.adsb.lol/mmb), raises that limit: put it in `ADSBLOL_API_KEY` in `config/APIConfiguration.h` or type it into *adsb.lol API key* on the config page, and it is sent as the `x-api-key` header on every adsb.lol position request. Blank means anonymous requests. A key adsb.lol refuses (HTTP 401) is logged and not sent again, so a typo falls back to anonymous rather than losing the feed; entering a different key tries again. As with the other keys, a value saved from the config page takes precedence over the header, and emptying the box on the page removes the key.
    - **OpenSky** — needs a client id and secret.
+   - **Flightradar24** — opt-in, unofficial, and never a fallback: see *Flightradar24 (opt-in)* below.
 
-   The one you choose is tried first and the other is the fallback if it fails, except that OpenSky is never tried without credentials (it cannot work), so with adsb.lol chosen and no OpenSky credentials there is no fallback. The log says what is in use and what backs it up. A setting saved by an earlier build keeps its meaning, except that "automatic" is gone and now means adsb.lol.
+   The one you choose is tried first and the other is the fallback if it fails, except that OpenSky is never tried without credentials (it cannot work), so with adsb.lol chosen and no OpenSky credentials there is no fallback. The log says what is in use and what backs it up. With Flightradar24 chosen, adsb.lol is the fallback. A setting saved by an earlier build keeps its meaning, except that "automatic" is gone and now means adsb.lol.
 
 adsb.lol's name resolves to four servers in rotation, and one of them has been seen not answering at all, so roughly one lookup in four would land on it. A failed connect is therefore retried up to twice with a fresh DNS lookup, and the log shows each retry (`connect to api.adsb.lol failed — fresh DNS lookup, retry 1/2`). The bad server accepts the connection and then never answers the TLS hello, so the handshake is cut off after 8 s for this feed (the default is 15 s). A bad draw costs about 8 s before the retry succeeds, and three in a row about 24 s. If the retries are exhausted the fetch counts as one failure.
 
 adsb.lol returns each aircraft's registration and type along with its position, as tar1090 does, so for those flights the enrichment step skips the matching lookups (see below). Its rows have no military flag, so with adsb.lol or OpenSky military detection relies on the address and callsign tables described under *Military and GA traffic*.
+
+#### Flightradar24 (opt-in)
+
+Flightradar24's live map is fed by an internal JSON endpoint (`feed.js`). One bounding-box request returns every aircraft's position **and** its route (as IATA codes), flight number, type, registration and operator, so a flight needs no adsbdb / hexdb lookup for any of it. That makes it the richest source here, and the only one that knows a flight's schedule.
+
+**It is not an API, and using it breaches Flightradar24's Terms of Service**, which allow personal, non-commercial use of their service through their own site and apps. So:
+
+- It is **off by default** and runs only if you pick *Flightradar24* under *Internet position source*. It is never used as a fallback for another source. The config page says what it is.
+- The endpoint refuses (HTTP 403) any request that does not look like their own web page's, so the firmware sends a browser's `User-Agent` and an `Origin` / `Referer` of flightradar24.com. That is imitating a browser, and is part of why it is opt-in. Do not use it commercially; use it at your own risk.
+- It is undocumented and changes without notice. A reply that is not the expected JSON object, or whose rows cannot be read, counts as a failure and the wall falls back to adsb.lol. Expect to patch `utils/Fr24Feed.h` when it moves.
+- It rate-limits and bans. After a 401, 403 or 429 it is left alone for 15 minutes, then 30, 60 and up to 2 hours for repeat refusals, resetting on the first success (`utils/SourceBackoff.h`); repeated transport failures also trip the usual one-minute circuit breaker. Keep the fetch interval at its 30 s default or longer and the radius modest. The request asks only for aircraft seen in the last 90 s at their reported (not estimated) position, and not parked ones.
+
+An inline route is a claim from the flight's schedule, not a fact, so it is checked like any other: the IATA codes are turned into ICAO through the airport-code table (see *Airport IATA codes*) and the aircraft's position must be near the line between the two airports (`core/InlineRoute.h`, using the same test as adsbdb and hexdb routes). A route that fits is used and saves the lookups; one that is far off, or the same airport twice, is dropped and the normal lookups run. An airport the tables do not know leaves the route unchecked rather than rejected, and it is shown by its IATA code. The reply carries no military flag, so military detection relies on the address and callsign tables, as with OpenSky.
+
+The reply is not parsed whole: the board has no PSRAM and the feed is an object with dynamic keys that cannot be filtered, so the body is read as it arrives, each aircraft's array is cut out of the stream and one row at a time is parsed (`utils/Fr24Feed.h`). Nothing larger than a row is ever held.
 
 **Aircraft on the ground are never shown**, on the cards or the radar, whatever the minimum-altitude setting. readsb-format feeds (tar1090 and adsb.lol) report such an aircraft's altitude as the string `"ground"`, which reads as a number as 0 ft; each source now recognises it, and `FlightDataFetcher` drops anything marked on the ground as a final check for every source.
 
@@ -135,9 +151,9 @@ The table lives in the filesystem rather than the firmware binary deliberately: 
 
 ### Airport IATA codes
 
-Airport codes come in two forms and the firmware has to translate both ways. The OpenSky flights endpoint returns ICAO codes (`EGLL`), but the display prefers the shorter IATA codes (`LHR`). Flightradar24, planned as an optional position source, returns IATA codes only, while the airport name and position tables above are keyed by ICAO.
+Airport codes come in two forms and the firmware has to translate both ways. The OpenSky flights endpoint returns ICAO codes (`EGLL`), but the display prefers the shorter IATA codes (`LHR`). Flightradar24, the optional position source, returns IATA codes only, while the airport name and position tables above are keyed by ICAO.
 
-One LittleFS table serves both, at `firmware/data/iata.bin` — about 8,000 airports, ~70 KB — read by `firmware/adapters/IataCodeStore`. The records are sorted by ICAO and binary searched in place, as the airport names are. Appended after them is an index of 2-byte record numbers sorted by IATA, so the reverse lookup binary searches the index and reads each probe's record, rather than costing a second copy of the table (16 KB instead of ~55 KB). `OpenSkyRouteFetcher` uses the ICAO-to-IATA direction; the IATA-to-ICAO direction has no caller yet. A miss either way just leaves the code you already had on display. The format is documented in `firmware/core/IataTable.h`, which is Arduino-free and tested on the host in `test/test_iatatable`.
+One LittleFS table serves both, at `firmware/data/iata.bin` — about 8,000 airports, ~70 KB — read by `firmware/adapters/IataCodeStore`. The records are sorted by ICAO and binary searched in place, as the airport names are. Appended after them is an index of 2-byte record numbers sorted by IATA, so the reverse lookup binary searches the index and reads each probe's record, rather than costing a second copy of the table (16 KB instead of ~55 KB). `OpenSkyRouteFetcher` uses the ICAO-to-IATA direction; `FlightDataFetcher` uses the IATA-to-ICAO direction for a Flightradar24 route. A miss either way just leaves the code you already had on display. The format is documented in `firmware/core/IataTable.h`, which is Arduino-free and tested on the host in `test/test_iatatable`.
 
 It is checked in, and regenerated the same way as the others:
 
@@ -199,7 +215,7 @@ main.cpp
 
 ### Data flow (each fetch cycle)
 
-1. `FallbackStateVectorFetcher` fetches nearby aircraft positions — local ADS-B first, then the internet source chosen in the config (OpenSky or adsb.lol).
+1. `FallbackStateVectorFetcher` fetches nearby aircraft positions — local ADS-B first, then the internet source chosen in the config (adsb.lol, OpenSky or, opt-in, Flightradar24).
 2. `FlightDataFetcher` enriches each callsign: adsbdb (then hexdb.io, AeroAPI, OpenSky) for route/airline/aircraft, `AircraftTypeStore` and `AirlineNameStore` for aircraft type and airline names, `AirportNameStore` for airport names, `LocalLogoStore` for the airline logo bitmap.  Results are cached in RAM (default 30 min) to minimise API calls.
 3. `NeoMatrixDisplay` cycles through the enriched `FlightInfo` list, rendering one card per `display_cycle_seconds`.
 
@@ -225,7 +241,8 @@ All settings in the header files serve as **compile-time defaults**. On first bo
 - **`OpenSkyFetcher`** — OAuth2 token fetch + `states/all` query filtered to a bounding box; parses the state vector array.
 - **`AdsbLolFetcher`** — adsb.lol `/v2/lat/{lat}/lon/{lon}/dist/{nm}`; streams the reply through a field filter (a busy reply is tens of KB), converts to the SI units `StateVector` uses, and carries registration and type from the feed. Derived from [chaim354/TheFlightWall_OSS](https://github.com/chaim354/TheFlightWall_OSS).
 - **`MetarFetcher`** — aviationweather.gov METAR for the nearest airport (a bounding-box search, then just that station), run only while no flight is visible. Reading, station choice and formatting live in `utils/MetarFeed.h`, which has host tests.
-- **`InternetStateFetcher`** — Picks OpenSky or adsb.lol each fetch from the *Internet position source* setting, and falls back to the other when it can work.
+- **`FlightRadar24Fetcher`** — Opt-in, unofficial Flightradar24 `feed.js` source (see *Flightradar24 (opt-in)*). Streams the reply through `Fr24::RowScanner` one aircraft at a time, converts to SI, and carries each flight's inline route, flight number, type, registration and operator in the `StateVector`. Backs off after a refusal. Derived from [chaim354/TheFlightWall_OSS](https://github.com/chaim354/TheFlightWall_OSS).
+- **`InternetStateFetcher`** — Picks adsb.lol, OpenSky or Flightradar24 each fetch from the *Internet position source* setting, and falls back (adsb.lol for Flightradar24; never Flightradar24 for anything else) when the other can work.
 - **`FallbackStateVectorFetcher`** — Wraps primary + secondary fetcher; tracks which source was used last cycle so `main.cpp` can apply the appropriate fetch interval.
 - **`AdsbdbFetcher`** — Primary enrichment. adsbdb.com `/v0/callsign/{callsign}` for route and airline, `/v0/aircraft/{icao24}` for registration, type and operator; calls `HexDbFetcher` for any field it did not get. Derived from [chaim354/TheFlightWall_OSS](https://github.com/chaim354/TheFlightWall_OSS).
 - **`HexDbFetcher`** — hexdb.io aircraft and route lookups, with a bounded airport ICAO→IATA cache. The fallback behind `AdsbdbFetcher`, and a complete fetcher in its own right when OpenSky has priority.
@@ -246,7 +263,7 @@ All settings in the header files serve as **compile-time defaults**. On first bo
 ### Utils
 - **`WebConfig`** — Single-file HTTP server (no external web framework). Serves the config/log UI, handles `GET /api/config` and `POST /api/config`, streams the serial log via `GET /api/log`.
 - **`WifiProvisioner`** — Captive-portal AP for first-boot WiFi setup. Saves credentials to NVS.
-- **`HttpJson`** — One shared HTTPS+JSON client for adsb.lol, adsbdb and hexdb.io, so only one TLS session (about 40 KB of mbedTLS buffers) is ever live on this path. Streams the response into ArduinoJson through a field filter, bounds the TLS handshake at 15 s, and is closed at the end of each fetch pass. Derived from the same upstream project.
+- **`HttpJson`** — One shared HTTPS+JSON client for adsb.lol, Flightradar24, adsbdb and hexdb.io, so only one TLS session (about 40 KB of mbedTLS buffers) is ever live on this path. Streams the response into ArduinoJson through a field filter, or hands it to a callback as it arrives (`getStreamed`, for Flightradar24), can send extra request headers, bounds the TLS handshake at 15 s, and is closed at the end of each fetch pass. Derived from the same upstream project.
 - **`CircuitBreaker`** — Pauses a source for a minute after three consecutive failures.
 - **`TelnetLogger`** — `Log.print/printf` wrapper; output appears on the serial monitor and in the web UI log pane simultaneously.
 
@@ -279,7 +296,7 @@ The Web Interface allows a variety of options to be set, shows an approximation 
  - Show airport weather: on (default) shows the METAR when there are no flights; off shows the local time
  - Time zone: sets local time for the clock, night mode and log timestamps, daylight saving included
  - Fetch Interval Local: Tar1090 updates can update the current flight details (Speed, heading etc)
- - Fetch Interval online services: how often to poll OpenSky or adsb.lol when there is no local receiver
+ - Fetch Interval online services: how often to poll OpenSky, adsb.lol or Flightradar24 when there is no local receiver
  - Display Cycle: How long to show a flight on screen (when showing all in range)
  - Cache timeouts
  - API keys
@@ -390,7 +407,7 @@ The firmware can be built and uploaded to the ESP32 using [PlatformIO](https://p
 
 ## Tests
 
-The Arduino-free parts of the data path (route parsing, the JSON field filters and the readsb row reader, checked against real adsbdb, hexdb.io and adsb.lol responses, the position-source selection rule, the airframe lookup cache, the METAR reader checked against real aviationweather.gov rows, and the name-table reader run against the generated `airlines.bin` and `aircraft.bin`) have host-side tests that need no hardware:
+The Arduino-free parts of the data path (route parsing, the JSON field filters and the readsb row reader, checked against real adsbdb, hexdb.io and adsb.lol responses, the position-source selection rule, the Flightradar24 feed reader (against a synthetic fixture in the live layout), the inline-route accept/reject rule, the refusal back-off, the airport-code table in both directions, the airframe lookup cache, the METAR reader checked against real aviationweather.gov rows, and the name-table reader run against the generated `airlines.bin` and `aircraft.bin`) have host-side tests that need no hardware:
 
 ```
 cd firmware
@@ -399,6 +416,6 @@ pio test -e native
 
 ## Credits
 
-The adsbdb.com enrichment, the adsb.lol position source, the shared HTTPS+JSON client (`HttpJson`) and the multi-leg route parser (`RouteUtils`) are derived from **[TheFlightWall_OSS](https://github.com/chaim354/TheFlightWall_OSS) by Charles Schwartz (chaim354)**, used under the Apache License 2.0. Each derived file carries a notice saying what was changed; see also [NOTICE](NOTICE).
+The adsbdb.com enrichment, the adsb.lol and Flightradar24 position sources (and the readers they use), the shared HTTPS+JSON client (`HttpJson`) and the multi-leg route parser (`RouteUtils`) are derived from **[TheFlightWall_OSS](https://github.com/chaim354/TheFlightWall_OSS) by Charles Schwartz (chaim354)**, used under the Apache License 2.0. Each derived file carries a notice saying what was changed; see also [NOTICE](NOTICE).
 
-Aircraft type names are derived in part from [OpenFlights](https://openflights.org/data.php) (Open Database Licence). This project descends from the original [TheFlightWall](https://github.com/AxisNimble/TheFlightWall_OSS) by AxisNimble, through the biohead fork. Data comes from [adsb.lol](https://adsb.lol), [adsbdb.com](https://www.adsbdb.com), [hexdb.io](https://hexdb.io), [OpenSky Network](https://opensky-network.org), [FlightAware AeroAPI](https://flightaware.com/aeroapi), [aviationweather.gov](https://aviationweather.gov) for METAR weather and, for owner names, [celebplanes.com](https://www.celebplanes.com).
+Aircraft type names are derived in part from [OpenFlights](https://openflights.org/data.php) (Open Database Licence). This project descends from the original [TheFlightWall](https://github.com/AxisNimble/TheFlightWall_OSS) by AxisNimble, through the biohead fork. Data comes from [adsb.lol](https://adsb.lol), [adsbdb.com](https://www.adsbdb.com), [hexdb.io](https://hexdb.io), [OpenSky Network](https://opensky-network.org), optionally and unofficially [Flightradar24](https://www.flightradar24.com), [FlightAware AeroAPI](https://flightaware.com/aeroapi), [aviationweather.gov](https://aviationweather.gov) for METAR weather and, for owner names, [celebplanes.com](https://www.celebplanes.com).
