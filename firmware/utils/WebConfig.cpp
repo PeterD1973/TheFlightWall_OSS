@@ -4,6 +4,7 @@ Uses WiFiServer/WiFiClient (already a project dependency) instead of the
 WebServer library to avoid framework include-path issues.
 */
 #include "utils/WebConfig.h"
+#include "utils/LocalTime.h"
 #include "utils/TelnetLogger.h"
 #include "utils/WifiProvisioner.h"
 #include "config/RuntimeConfig.h"
@@ -235,7 +236,8 @@ void WebConfig::handleGetConfig(WiFiClient &c)
     doc["night_start_minutes"]           = g_config.night_start_minutes;
     doc["night_end_minutes"]             = g_config.night_end_minutes;
     doc["night_brightness"]              = g_config.night_brightness;
-    doc["utc_offset_minutes"]            = g_config.utc_offset_minutes;
+    doc["timezone"]                      = String(g_config.timezone);
+    doc["show_weather"]                  = g_config.show_weather;
     doc["fetch_interval_seconds"]        = g_config.fetch_interval_seconds;
     doc["local_fetch_interval_seconds"]  = g_config.local_fetch_interval_seconds;
     doc["display_cycle_seconds"]         = g_config.display_cycle_seconds;
@@ -316,7 +318,19 @@ void WebConfig::handlePostConfig(WiFiClient &c, const Req &r)
     g_config.night_start_minutes   = (uint16_t)(doc["night_start_minutes"] | (int)g_config.night_start_minutes);
     g_config.night_end_minutes     = (uint16_t)(doc["night_end_minutes"]   | (int)g_config.night_end_minutes);
     g_config.night_brightness      = (uint8_t)(doc["night_brightness"]     | (int)g_config.night_brightness);
-    g_config.utc_offset_minutes    = doc["utc_offset_minutes"]    | g_config.utc_offset_minutes;
+    g_config.show_weather          = doc["show_weather"]          | g_config.show_weather;
+    if (doc["timezone"].is<const char *>())
+    {
+        // A POSIX TZ string: letters, digits and + - : , . / only.  Anything else is
+        // refused and the current zone kept, so a mistyped field cannot leave the
+        // clock somewhere odd.  Empty means UTC.
+        const char *tz = doc["timezone"].as<const char *>();
+        bool ok = strlen(tz) < sizeof(g_config.timezone);
+        for (const char *q = tz; ok && *q; ++q)
+            ok = isalnum((unsigned char)*q) || strchr("+-:,./", *q);
+        if (ok)
+            strncpy(g_config.timezone, tz, sizeof(g_config.timezone) - 1);
+    }
 
     g_config.opensky_priority              = doc["opensky_priority"]              | g_config.opensky_priority;
     {
@@ -356,6 +370,7 @@ void WebConfig::handlePostConfig(WiFiClient &c, const Req &r)
         }
     }
 
+    applyTimezone();
     saveConfig();
     Log.println("WebConfig: settings updated and saved to NVS");
     sendHttp(c, 200, "application/json", "{\"ok\":true}");
@@ -534,6 +549,10 @@ void WebConfig::handleGetLog(WiFiClient &c, const Req &r)
 // Embedded single-page UI
 // ---------------------------------------------------------------------------
 
+// One <option> per zone in utils/LocalTime.h, so the page and the firmware cannot
+// disagree about which zones exist.
+#define FW_TZ_OPTION(label, tz) "<option value=\"" tz "\">" label "</option>"
+
 const char kHtmlPage[] =
 "<!DOCTYPE html>"
 "<html>"
@@ -623,6 +642,7 @@ const char kHtmlPage[] =
 "<label class=\"ck\"><input type=\"checkbox\" id=\"display_nearest_only\">Nearest flight only</label>"
 "<label class=\"ck\"><input type=\"checkbox\" id=\"show_military\">Show military aircraft <small>(cards and radar detail)</small></label>"
 "<label class=\"ck\"><input type=\"checkbox\" id=\"show_ga\">Show GA / private aircraft <small>(cards and radar detail)</small></label>"
+"<label class=\"ck\"><input type=\"checkbox\" id=\"show_weather\">Show airport weather (METAR) when there are no flights <small>(off: show the local time)</small></label>"
 "<label class=\"ck\"><input type=\"checkbox\" id=\"display_border\">Show border</label>"
 "<label class=\"ck\"><input type=\"checkbox\" id=\"show_flight_number_with_logo\">Flight number with logo</label>"
 "<label class=\"ck\"><input type=\"checkbox\" id=\"show_aircraft_type\">Show aircraft type</label>"
@@ -641,12 +661,16 @@ const char kHtmlPage[] =
 "<h2>Night mode</h2>"
 "<label class=\"ck\"><input type=\"checkbox\" id=\"night_mode_enabled\">Enable night dimming</label>"
 "<div class=\"r2\">"
-"<div class=\"f\"><label>Night start</label><input type=\"time\" id=\"night_start_time\"></div>"
-"<div class=\"f\"><label>Night end</label><input type=\"time\" id=\"night_end_time\"></div>"
+"<div class=\"f\"><label>Night start (local time)</label><input type=\"time\" id=\"night_start_time\"></div>"
+"<div class=\"f\"><label>Night end (local time)</label><input type=\"time\" id=\"night_end_time\"></div>"
 "</div>"
-"<div class=\"r2\">"
 "<div class=\"f\"><label>Night brightness (0-255)</label><input type=\"number\" min=\"0\" max=\"255\" id=\"night_brightness\"></div>"
-"<div class=\"f\"><label>UTC offset (hours, e.g. -5, 5.5)</label><input type=\"number\" step=\"0.25\" min=\"-12\" max=\"14\" id=\"utc_offset_hours\"></div>"
+"<div class=\"f\"><label>Time zone <small>(night times and the clock are local time here, daylight saving included)</small></label>"
+"<select id=\"tz_select\" onchange=\"tzPick()\">"
+FW_TIMEZONE_LIST(FW_TZ_OPTION)
+"<option value=\"custom\">Other (POSIX TZ string)&hellip;</option>"
+"</select>"
+"<input type=\"text\" id=\"timezone\" maxlength=\"47\" placeholder=\"e.g. GMT0BST,M3.5.0/1,M10.5.0\" style=\"display:none;margin-top:6px\">"
 "</div>"
 "<h2>Timing</h2>"
 "<div class=\"r2\">"
@@ -700,7 +724,10 @@ const char kHtmlPage[] =
 "var maEl=document.getElementById('min_altitude_ft');if(maEl&&d.min_altitude_ft===-1)maEl.value='';"
 "document.getElementById('night_start_time').value=toTime(d.night_start_minutes||0);"
 "document.getElementById('night_end_time').value=toTime(d.night_end_minutes||0);"
-"document.getElementById('utc_offset_hours').value=parseFloat((d.utc_offset_minutes/60).toFixed(2));"
+// The zone is a preset when it matches an option exactly, otherwise a custom string.
+"var tzs=document.getElementById('tz_select');tzs.value=d.timezone||'UTC0';"
+"if(tzs.value!==(d.timezone||'UTC0'))tzs.value='custom';"
+"tzPick();"
 // Secret fields: if the server returned "***" the key is set but we never
 // echo the actual value.  Clear the field and update the placeholder instead.
 "['opensky_client_secret','aeroapi_key'].forEach(function(k){"
@@ -711,6 +738,10 @@ const char kHtmlPage[] =
 "updateDisp();"
 "});"
 "}"
+"function tzPick(){"
+"var s=document.getElementById('tz_select'),t=document.getElementById('timezone');"
+"t.style.display=s.value==='custom'?'block':'none';"
+"}"
 "function save(){"
 "var d={};"
 "['center_lat','center_lon','radius_km'].forEach(function(k){d[k]=parseFloat(document.getElementById(k).value);});"
@@ -720,7 +751,7 @@ const char kHtmlPage[] =
 "'night_brightness','panel_color_order','position_source'].forEach(function(k){d[k]=parseInt(document.getElementById(k).value);});"
 "['display_nearest_only','show_military','show_ga','display_border','show_flight_number_with_logo',"
 "'show_aircraft_type','show_aircraft_registration','swap_aircraft_type_reg',"
-"'display_flip','night_mode_enabled','opensky_priority'].forEach(function(k){d[k]=document.getElementById(k).checked;});"
+"'display_flip','night_mode_enabled','opensky_priority','show_weather'].forEach(function(k){d[k]=document.getElementById(k).checked;});"
 "d.screen_facing=document.getElementById('screen_facing').value;"
 "var vsel=document.querySelector('input[name=display_view]:checked');"
 "d.display_view=vsel?parseInt(vsel.value):0;"
@@ -729,7 +760,8 @@ const char kHtmlPage[] =
 "var toMin=function(t){var p=(t||'00:00').split(':');return parseInt(p[0])*60+(parseInt(p[1])||0);};"
 "d.night_start_minutes=toMin(document.getElementById('night_start_time').value);"
 "d.night_end_minutes=toMin(document.getElementById('night_end_time').value);"
-"d.utc_offset_minutes=Math.round(parseFloat(document.getElementById('utc_offset_hours').value||'0')*60);"
+"var tzv=document.getElementById('tz_select').value;"
+"d.timezone=tzv==='custom'?document.getElementById('timezone').value.trim():tzv;"
 // API keys — only include in POST when the user typed something; blank = keep current.
 "['opensky_client_id','opensky_client_secret','aeroapi_key'].forEach(function(k){"
 "var v=document.getElementById(k).value;if(v.length>0)d[k]=v;"

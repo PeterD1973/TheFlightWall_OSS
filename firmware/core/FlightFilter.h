@@ -20,6 +20,7 @@ Kept in one place because the fetcher (to know when it has found the nearest
 displayable flight) and the display (to build its cycle) must agree exactly.
 */
 
+#include <vector>
 #include "models/FlightInfo.h"
 #include "core/RouteText.h"
 #include "config/RuntimeConfig.h"
@@ -42,4 +43,20 @@ inline bool isDisplayable(const FlightInfo &f)
         default:                       return airlineRouteDisplayable(
                                            hasCompleteRoute(f), f.route_looked_up, g_config.show_ga);
     }
+}
+
+// True when there is nothing on the wall to look at, so the weather screen takes over.
+// Card views describe only displayable flights, so a list the filter empties counts as
+// nothing.  The radar plots every aircraft in the list, filtered or not, so it is
+// showing something unless the list itself is empty.
+// Kept beside isDisplayable() because the display (what to draw) and main (whether to
+// fetch weather at all) must agree.
+inline bool noFlightsVisible(const std::vector<FlightInfo> &flights)
+{
+    if (g_config.display_view == DISPLAY_VIEW_RADAR)
+        return flights.empty();
+    for (const FlightInfo &f : flights)
+        if (isDisplayable(f))
+            return false;
+    return true;
 }

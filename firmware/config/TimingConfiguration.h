@@ -30,6 +30,15 @@ namespace TimingConfiguration
     // for an unreachable host to freeze the single-threaded main loop and display.
     static const uint32_t TLS_HANDSHAKE_TIMEOUT_SECONDS = 15;
 
+    // METAR weather, shown when no flights are visible (aviationweather.gov).  Stations
+    // report hourly (some half-hourly, plus specials), so polling faster than this only
+    // re-downloads the same observation.  A failed or empty fetch is retried sooner.
+    static const uint32_t METAR_REFRESH_SECONDS = 20 * 60;
+    static const uint32_t METAR_RETRY_SECONDS   = 2 * 60;
+    static const uint32_t METAR_TIMEOUT_MS      = 10000;
+    // An observation older than this is shown as stale rather than as current weather.
+    static const uint32_t METAR_STALE_SECONDS   = 3 * 3600;
+
     // Display cycling configuration
     static const uint32_t DISPLAY_CYCLE_SECONDS = 10; // seconds per flight when multiple flights
 

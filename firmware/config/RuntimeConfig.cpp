@@ -6,6 +6,7 @@ Compile-time defaults come from UserConfiguration.h and TimingConfiguration.h.
 #include "config/UserConfiguration.h"
 #include "config/TimingConfiguration.h"
 #include "config/APIConfiguration.h"
+#include "utils/LocalTime.h"
 #include <Preferences.h>
 
 // NVS namespace (≤15 chars)
@@ -43,7 +44,9 @@ static void applyDefaults(RuntimeConfig &c)
     c.night_start_minutes        = 22 * 60;   // 22:00
     c.night_end_minutes          =  7 * 60;   // 07:00
     c.night_brightness           = 0;
-    c.utc_offset_minutes         = 0;
+    strncpy(c.timezone, "UTC0", sizeof(c.timezone) - 1);
+    c.timezone[sizeof(c.timezone) - 1] = '\0';
+    c.show_weather               = true;
     // Local ADS-B — seed from compile-time constant (empty = OpenSky only)
     strncpy(c.tar1090_host, APIConfiguration::TAR1090_HOST, sizeof(c.tar1090_host) - 1);
     c.tar1090_host[sizeof(c.tar1090_host) - 1] = '\0';
@@ -109,7 +112,21 @@ void loadConfig()
     g_config.night_start_minutes    = (uint16_t)p.getUInt("night_s",  g_config.night_start_minutes);
     g_config.night_end_minutes      = (uint16_t)p.getUInt("night_e",  g_config.night_end_minutes);
     g_config.night_brightness       = (uint8_t)p.getUInt("night_br",  g_config.night_brightness);
-    g_config.utc_offset_minutes     = p.getInt("utc_off",  g_config.utc_offset_minutes);
+    {
+        String tz = p.getString("tz", String(g_config.timezone));
+        // An earlier build stored a fixed UTC offset and no zone.  Carry it over as an
+        // equivalent fixed zone so the clock and night mode do not move; the owner can
+        // then pick a real zone, with daylight saving, when they next open the web UI.
+        if (!p.isKey("tz") && p.isKey("utc_off"))
+        {
+            char legacy[24];
+            LocalTime::fixedOffsetZone(p.getInt("utc_off", 0), legacy, sizeof legacy);
+            tz = legacy;
+        }
+        strncpy(g_config.timezone, tz.c_str(), sizeof(g_config.timezone) - 1);
+        g_config.timezone[sizeof(g_config.timezone) - 1] = '\0';
+    }
+    g_config.show_weather           = p.getBool("show_wx", g_config.show_weather);
 
     g_config.opensky_priority              = p.getBool("osky_pri",  g_config.opensky_priority);
     g_config.position_source               = (uint8_t)p.getUInt("pos_src", g_config.position_source);
@@ -180,7 +197,9 @@ void saveConfig()
     p.putUInt("night_s",  g_config.night_start_minutes);
     p.putUInt("night_e",  g_config.night_end_minutes);
     p.putUInt("night_br", g_config.night_brightness);
-    p.putInt("utc_off",   g_config.utc_offset_minutes);
+    p.putString("tz",     g_config.timezone);
+    p.remove("utc_off");              // superseded by the zone; see loadConfig()
+    p.putBool("show_wx",  g_config.show_weather);
 
     p.putBool("osky_pri",  g_config.opensky_priority);
     p.putUInt("pos_src",   g_config.position_source);
@@ -208,18 +227,23 @@ void resetConfig()
     saveConfig();
 }
 
+void applyTimezone()
+{
+    LocalTime::apply(g_config.timezone);
+}
+
+bool currentLocalTime(struct tm &out)
+{
+    return LocalTime::convert(time(nullptr), out);
+}
+
 bool isNightActive()
 {
     if (!g_config.night_mode_enabled)
         return false;
 
-    time_t utcNow = time(nullptr);
-    if (utcNow < 946684800L)          // pre-2000 → NTP not yet synced
-        return false;
-
-    time_t localNow = utcNow + (time_t)((int32_t)g_config.utc_offset_minutes * 60);
     struct tm tmBuf;
-    if (!gmtime_r(&localNow, &tmBuf))
+    if (!currentLocalTime(tmBuf))     // NTP not yet synced → never trigger on a cold boot
         return false;
 
     int nowMin   = tmBuf.tm_hour * 60 + tmBuf.tm_min;

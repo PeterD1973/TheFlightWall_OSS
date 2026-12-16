@@ -69,7 +69,10 @@ struct RuntimeConfig
     uint16_t night_start_minutes;        // local time of night start (minutes since midnight)
     uint16_t night_end_minutes;          // local time of night end
     uint8_t  night_brightness;           // brightness during night period (0 = screen off)
-    int32_t  utc_offset_minutes;         // local time = UTC + this value (e.g. 60 = UTC+1)
+    // POSIX TZ string for the user's location (see utils/LocalTime.h), daylight saving
+    // included.  Night mode's start and end, the clock and the log timestamps are all
+    // local time in this zone.  Empty means UTC.
+    char     timezone[48];
 
     // Local ADS-B receiver (tar1090 / readsb / dump1090)
     // Set to IP or hostname, e.g. "10.11.10.84".  Empty = disabled (OpenSky only).
@@ -91,6 +94,11 @@ struct RuntimeConfig
     // false (default): adsbdb (+ hexdb for its gaps) → AeroAPI → OpenSky
     // true:            OpenSky → AeroAPI → adsbdb (+ hexdb)  (useful when adsbdb is rate-limited)
     bool     opensky_priority;
+
+    // What the wall shows when no flight is visible.  true (default): the METAR for the
+    // nearest airport.  false: the local time, HH:MM.  Either way the other is the
+    // fallback when its own data is not available (no observation yet -> the clock).
+    bool     show_weather;
 
     // Filtering
     int      min_altitude_ft;               // ignore aircraft below this altitude; -1 = disabled
@@ -128,3 +136,11 @@ void resetConfig();
 // inside the configured night window.  Returns false if NTP has not yet synced
 // (wall clock < year 2000) so night mode is never triggered on a cold boot.
 bool isNightActive();
+
+// Make g_config.timezone the process time zone.  Call after loadConfig(), after any
+// change to the setting, and after configTime(), which resets the zone.
+void applyTimezone();
+
+// Local time at the user's location, daylight saving included.
+// False while the clock is not yet set, so callers never show 00:00 for "unknown".
+bool currentLocalTime(struct tm &out);

@@ -220,6 +220,7 @@ All settings in the header files serve as **compile-time defaults**. On first bo
 - **`Tar1090Fetcher`** — HTTP GET `/tar1090/data/aircraft.json` from a local ADS-B receiver; parses position, registration (`r`), and aircraft type (`t`). Returns `false` when the host is not configured, triggering fallback.
 - **`OpenSkyFetcher`** — OAuth2 token fetch + `states/all` query filtered to a bounding box; parses the state vector array.
 - **`AdsbLolFetcher`** — adsb.lol `/v2/lat/{lat}/lon/{lon}/dist/{nm}`; streams the reply through a field filter (a busy reply is tens of KB), converts to the SI units `StateVector` uses, and carries registration and type from the feed. Derived from [chaim354/TheFlightWall_OSS](https://github.com/chaim354/TheFlightWall_OSS).
+- **`MetarFetcher`** — aviationweather.gov METAR for the nearest airport (a bounding-box search, then just that station), run only while no flight is visible. Reading, station choice and formatting live in `utils/MetarFeed.h`, which has host tests.
 - **`InternetStateFetcher`** — Picks OpenSky or adsb.lol each fetch from the *Internet position source* setting, and falls back to the other when it can work.
 - **`FallbackStateVectorFetcher`** — Wraps primary + secondary fetcher; tracks which source was used last cycle so `main.cpp` can apply the appropriate fetch interval.
 - **`AdsbdbFetcher`** — Primary enrichment. adsbdb.com `/v0/callsign/{callsign}` for route and airline, `/v0/aircraft/{icao24}` for registration, type and operator; calls `HexDbFetcher` for any field it did not get. Derived from [chaim354/TheFlightWall_OSS](https://github.com/chaim354/TheFlightWall_OSS).
@@ -272,6 +273,8 @@ The Web Interface allows a variety of options to be set, shows an approximation 
  - Flip display 180° 
  - Panel Colour Order: leave on RGB unless colours come out wrong. HUB75 panels do not all wire their red, green and blue data lines in the same order, and a mismatch leaves white text looking correct (R=G=B is unaffected by any swap) while turning every other colour into something else — a BGR panel renders blue as orange, and an RBG panel turns red logos green. If RGB is wrong, try **RBG** first: that is the ordering that has turned up in practice on a replacement P2 panel. The quickest way to identify a panel is a flight with no logo — the fallback aircraft icon is drawn blue, so whatever colour it actually comes out tells you how the panel is wired.
  - Enable Night Dimming: When brightness set to 0, no API calls are made
+ - Show airport weather: on (default) shows the METAR when there are no flights; off shows the local time
+ - Time zone: sets local time for the clock, night mode and log timestamps, daylight saving included
  - Fetch Interval Local: Tar1090 updates can update the current flight details (Speed, heading etc)
  - Fetch Interval online services: how often to poll OpenSky or adsb.lol when there is no local receiver
  - Display Cycle: How long to show a flight on screen (when showing all in range)
@@ -292,6 +295,21 @@ The radar view replaces the flight card with a plan-position scope: every aircra
 - **Aircraft slightly beyond the radius are pinned to the rim** rather than dropped, since the fetchers can return one just outside the search circle.
 
 The web UI's ASCII preview does not render this view — the preview endpoint sends only the current card, so there is no aircraft list to plot. The panel is the only place it appears.
+
+### Weather or the time when there are no flights ###
+
+When no flight is visible, the panel shows the latest **METAR** (airport weather observation) for the airport nearest your configured location, instead of the blank "..." screen. Turn **Show airport weather (METAR) when there are no flights** off in the web UI and it shows the **local time** instead: `HH:MM`, 24-hour, in the largest digits that fit, redrawn when the minute changes. The clock is also the fallback while the weather is on but no observation has arrived yet, or none can be found; the "..." screen appears only when neither is available (the clock is not set yet). With the weather off, nothing is fetched for it.
+
+The weather screen:
+
+- **Header:** the airport's ICAO code on the left and its flight category on the right, coloured as on aviation charts — **VFR** green, **MVFR** blue, **IFR** red, **LIFR** magenta.
+- **Body, one reading per row:** wind (`Wind 150/4kt`, `G31` for gusts, `VRB` for variable, `calm`), visibility (`Vis 1100m`, `Vis 10km+`) with any present weather (`-DZ BR`), cloud layers (`SCT020 BKN032` — hundreds of feet above the airport), ceiling (`Ceiling 3200ft`, `Ceiling none`, or `VV` when the sky is obscured), and finally temperature / dew point, QNH in hPa and the observation time in UTC (`11/11C Q1015 1050Z`). A reading the station did not report is left out rather than shown as zero. **Wind, visibility and ceiling are coloured by how much they matter.** Visibility and ceiling use the flight-category boundaries and the same colours as the header, so a row shows the category it would give on its own and the header is the worse of the two: visibility is green above 5 miles, blue from 3 to 5, red from 1 to under 3 and magenta under 1; ceiling is green above 3,000 ft (or none), blue from 1,000 to 3,000, red from 500 to under 1,000 and magenta under 500 (or a sky hidden by fog). Wind has no official category, so it has its own scale on the stronger of the wind and the gust: green up to 10 kt, yellow 11–17, orange 18–24, red 25 or more. The cloud-layer, temperature and pressure rows keep your text colour. The time turns red when the observation is more than three hours old.
+- **"No flight visible" depends on the view.** On the card views it means nothing the filter lets through, so with GA and military hidden a sky full of them still shows the weather. The radar plots every aircraft in the list whether or not it is described, so it shows the weather only when the list itself is empty.
+- **The airport** is the nearest METAR station within about 60 km, widening to 250 km for a wall far from any airfield. A station that reports nothing but the time is passed over for a nearer-than-nothing neighbour that does report. The choice is re-made if you move the location.
+- **Source:** the [Aviation Weather Center](https://aviationweather.gov/data/api/) Data API — free, no key. It is asked only while the weather is showing, and at most every 20 minutes (every 2 minutes after a failure); nothing is fetched while flights are on screen, with the screen off at night, or with no WiFi. Until the first observation arrives, or if none can be found, the clock is shown.
+- Visibility comes from the API in statute miles and is shown in metres below 5 km and kilometres above; pressure is always hPa.
+
+**Time zone.** The clock, night mode and the log timestamps are all **local time** in the zone chosen under **Time zone** — in the web UI, and on the first-boot setup page. The list covers common zones (UK and Ireland, Central Europe, US Eastern/Central/Mountain/Pacific, Sydney, Auckland, Tokyo, India and so on), and the web UI also has an *Other* box for any POSIX TZ string such as `GMT0BST,M3.5.0/1,M10.5.0`. A zone carries its daylight-saving rule, so the clock changes on the right night without anyone touching it, and the night start and end times you enter (`22:00`, `07:00`) are on the wall clock in your zone, not UTC. The default is UTC, so pick your zone once. There is no separate UTC-offset setting: one saved by an earlier build is carried over as the equivalent fixed zone (UTC+1 becomes `UTC-1` in POSIX notation) so nothing moves, but it has no daylight saving until you choose a real zone.
 
 ### Military and GA traffic ###
 
@@ -369,7 +387,7 @@ The firmware can be built and uploaded to the ESP32 using [PlatformIO](https://p
 
 ## Tests
 
-The Arduino-free parts of the data path (route parsing, the JSON field filters and the readsb row reader, checked against real adsbdb, hexdb.io and adsb.lol responses, the position-source selection rule, and the name-table reader run against the generated `airlines.bin` and `aircraft.bin`) have host-side tests that need no hardware:
+The Arduino-free parts of the data path (route parsing, the JSON field filters and the readsb row reader, checked against real adsbdb, hexdb.io and adsb.lol responses, the position-source selection rule, the METAR reader checked against real aviationweather.gov rows, and the name-table reader run against the generated `airlines.bin` and `aircraft.bin`) have host-side tests that need no hardware:
 
 ```
 cd firmware
@@ -380,4 +398,4 @@ pio test -e native
 
 The adsbdb.com enrichment, the adsb.lol position source, the shared HTTPS+JSON client (`HttpJson`) and the multi-leg route parser (`RouteUtils`) are derived from **[TheFlightWall_OSS](https://github.com/chaim354/TheFlightWall_OSS) by Charles Schwartz (chaim354)**, used under the Apache License 2.0. Each derived file carries a notice saying what was changed; see also [NOTICE](NOTICE).
 
-Aircraft type names are derived in part from [OpenFlights](https://openflights.org/data.php) (Open Database Licence). This project descends from the original [TheFlightWall](https://github.com/AxisNimble/TheFlightWall_OSS) by AxisNimble, through the biohead fork. Data comes from [adsb.lol](https://adsb.lol), [adsbdb.com](https://www.adsbdb.com), [hexdb.io](https://hexdb.io), [OpenSky Network](https://opensky-network.org), [FlightAware AeroAPI](https://flightaware.com/aeroapi) and, for owner names, [celebplanes.com](https://www.celebplanes.com).
+Aircraft type names are derived in part from [OpenFlights](https://openflights.org/data.php) (Open Database Licence). This project descends from the original [TheFlightWall](https://github.com/AxisNimble/TheFlightWall_OSS) by AxisNimble, through the biohead fork. Data comes from [adsb.lol](https://adsb.lol), [adsbdb.com](https://www.adsbdb.com), [hexdb.io](https://hexdb.io), [OpenSky Network](https://opensky-network.org), [FlightAware AeroAPI](https://flightaware.com/aeroapi), [aviationweather.gov](https://aviationweather.gov) for METAR weather and, for owner names, [celebplanes.com](https://www.celebplanes.com).
