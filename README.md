@@ -57,7 +57,7 @@ Where the aircraft positions come from, in order:
 
 1. **Your own tar1090 / readsb receiver**, if its host is set on the config page. Fastest, and the only source that carries the aircraft database's military flag.
 2. **An internet source**, chosen by *Internet position source* on the config page, which takes effect on the next fetch with no restart:
-   - **adsb.lol** (the default) — a community aggregator with an open API; no account or key.
+   - **adsb.lol** (the default) — a community aggregator with an open API; no account or key needed (500 requests/day per IP). An optional key, from [adsb.lol/mmb](https://www.adsb.lol/mmb), raises that limit: put it in `ADSBLOL_API_KEY` in `config/APIConfiguration.h` or type it into *adsb.lol API key* on the config page, and it is sent as the `x-api-key` header on every adsb.lol position request. Blank means anonymous requests. A key adsb.lol refuses (HTTP 401) is logged and not sent again, so a typo falls back to anonymous rather than losing the feed; entering a different key tries again. As with the other keys, a value saved from the config page takes precedence over the header, and emptying the box on the page removes the key.
    - **OpenSky** — needs a client id and secret.
 
    The one you choose is tried first and the other is the fallback if it fails, except that OpenSky is never tried without credentials (it cannot work), so with adsb.lol chosen and no OpenSky credentials there is no fallback. The log says what is in use and what backs it up. A setting saved by an earlier build keeps its meaning, except that "automatic" is gone and now means adsb.lol.
@@ -206,7 +206,7 @@ main.cpp
 | File | Purpose |
 |---|---|
 | `config/UserConfiguration.h` | Location, radius, display defaults |
-| `config/APIConfiguration.h` | API credentials and endpoints (OpenSky, AeroAPI, tar1090 host) |
+| `config/APIConfiguration.h` | API credentials and endpoints (OpenSky, AeroAPI, adsb.lol key, tar1090 host) |
 | `config/TimingConfiguration.h` | Fetch intervals, timeouts, cache TTLs |
 | `config/HardwareConfiguration.h` | Panel resolution and tile layout |
 | `config/WiFiConfiguration.h` | Compile-time WiFi credentials (optional — captive portal available) |
