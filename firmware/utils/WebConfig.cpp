@@ -4,6 +4,7 @@ Uses WiFiServer/WiFiClient (already a project dependency) instead of the
 WebServer library to avoid framework include-path issues.
 */
 #include "utils/WebConfig.h"
+#include "utils/ApiKey.h"
 #include "utils/LocalTime.h"
 #include "utils/TelnetLogger.h"
 #include "utils/WifiProvisioner.h"
@@ -251,6 +252,7 @@ void WebConfig::handleGetConfig(WiFiClient &c)
     doc["opensky_priority"]      = g_config.opensky_priority;
     doc["position_source"]       = g_config.position_source;
     doc["aeroapi_key"]           = (strlen(g_config.aeroapi_key)           > 0) ? "***" : "";
+    doc["adsblol_key"]           = (strlen(g_config.adsblol_key)           > 0) ? "***" : "";
 
     String out;
     serializeJson(doc, out);
@@ -368,6 +370,16 @@ void WebConfig::handlePostConfig(WiFiClient &c, const Req &r)
             strncpy(g_config.aeroapi_key, v, sizeof(g_config.aeroapi_key) - 1);
             g_config.aeroapi_key[sizeof(g_config.aeroapi_key) - 1] = '\0';
         }
+    }
+
+    // adsb.lol key: unlike the others, an empty value is a real choice (anonymous
+    // requests), so the page always posts the field and blank clears the key.  "***"
+    // means unchanged, and an absent field leaves the key alone.
+    if (doc["adsblol_key"].is<const char *>())
+    {
+        const char *v = doc["adsblol_key"];
+        if (strcmp(v, "***") != 0)
+            sanitizeApiKey(v, g_config.adsblol_key, sizeof(g_config.adsblol_key));
     }
 
     applyTimezone();
@@ -604,7 +616,7 @@ const char kHtmlPage[] =
 "<input id=\"tar1090_host\" autocomplete=\"off\" spellcheck=\"false\" placeholder=\"e.g. 192.168.1.10\"></div>"
 "<div class=\"f\"><label>Internet position source <small>(used when there is no local receiver, or it does not answer; the other is the fallback)</small></label>"
 "<select id=\"position_source\">"
-"<option value=\"0\">adsb.lol (no key needed)</option>"
+"<option value=\"0\">adsb.lol (key optional)</option>"
 "<option value=\"1\">OpenSky (needs credentials)</option>"
 "</select></div>"
 "<h2>Location</h2>"
@@ -692,6 +704,8 @@ FW_TIMEZONE_LIST(FW_TZ_OPTION)
 "<label class=\"ck\"><input type=\"checkbox\" id=\"opensky_priority\">Prioritise OpenSky for route lookup (takes effect after restart)</label>"
 "<div class=\"f\"><label>AeroAPI Key</label>"
 "<input type=\"password\" id=\"aeroapi_key\" autocomplete=\"new-password\" placeholder=\"Leave blank to keep current\"></div>"
+"<div class=\"f\"><label>adsb.lol API key <small>(optional; blank = anonymous requests)</small></label>"
+"<input type=\"password\" id=\"adsblol_key\" autocomplete=\"new-password\" spellcheck=\"false\" placeholder=\"Blank = anonymous\"></div>"
 "<div class=\"acts\">"
 "<button class=\"btn bs\" onclick=\"save()\">Save &amp; Apply</button>"
 "<button class=\"btn br\" onclick=\"rst()\">Reset defaults</button>"
@@ -735,6 +749,8 @@ FW_TIMEZONE_LIST(FW_TZ_OPTION)
 "if(d[k]==='***'){e.value='';e.placeholder='(set - leave blank to keep current)';}"
 "else{e.value='';}"
 "});"
+// adsb.lol key: "***" stays in the box as the "unchanged" marker; emptying it removes the key.
+"document.getElementById('adsblol_key').value=d.adsblol_key||'';"
 "updateDisp();"
 "});"
 "}"
@@ -766,6 +782,7 @@ FW_TIMEZONE_LIST(FW_TZ_OPTION)
 "['opensky_client_id','opensky_client_secret','aeroapi_key'].forEach(function(k){"
 "var v=document.getElementById(k).value;if(v.length>0)d[k]=v;"
 "});"
+"d.adsblol_key=document.getElementById('adsblol_key').value;"
 "var s=document.getElementById('st');s.textContent='Saving...';"
 "fetch('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d)})"
 ".then(function(r){return r.json();})"

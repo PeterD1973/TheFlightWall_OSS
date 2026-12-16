@@ -39,11 +39,15 @@ public:
 
         // Say what is in use, and what backs it up, whenever that changes (including the
         // first fetch) — so the log shows it once rather than every cycle.
-        if (!_logged || chosen != _lastChosen || otherUsable != _lastOtherUsable)
+        const bool haveKey = g_config.adsblol_key[0] != '\0';
+        if (!_logged || chosen != _lastChosen || otherUsable != _lastOtherUsable ||
+            haveKey != _lastHaveKey)
         {
-            Log.printf("Position source: %s, fallback: %s\n", name(chosen),
-                       otherUsable ? name(other) : "none (OpenSky has no credentials)");
+            Log.printf("Position source: %s, fallback: %s; adsb.lol requests %s\n", name(chosen),
+                       otherUsable ? name(other) : "none (OpenSky has no credentials)",
+                       haveKey ? "use an API key" : "are anonymous");
             _logged = true; _lastChosen = chosen; _lastOtherUsable = otherUsable;
+            _lastHaveKey = haveKey;
         }
 
         if (fetchFrom(chosen, centerLat, centerLon, radiusKm, out))
@@ -86,6 +90,7 @@ private:
     bool            _logged          = false;
     PositionSource  _lastChosen      = POSITION_SOURCE_ADSBLOL;
     bool            _lastOtherUsable = false;
+    bool            _lastHaveKey     = false;
 
     static const char *name(PositionSource s)
     {

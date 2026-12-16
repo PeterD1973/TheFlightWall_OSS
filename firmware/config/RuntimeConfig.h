@@ -84,6 +84,8 @@ struct RuntimeConfig
     char     opensky_client_id[64];
     char     opensky_client_secret[64];
     char     aeroapi_key[64];
+    // adsb.lol key for the x-api-key header; empty = anonymous requests.
+    char     adsblol_key[64];
 
     // Internet position source, used when no local tar1090 receiver answers.
     // PositionSource: 0 = adsb.lol (default), 1 = OpenSky.  The other is the fallback

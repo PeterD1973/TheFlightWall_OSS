@@ -16,6 +16,11 @@ namespace APIConfiguration
     static const char *AEROAPI_KEY = "";
     static constexpr const char *AEROAPI_BASE_URL = "https://aeroapi.flightaware.com/aeroapi";
 
+    // adsb.lol API key, sent as the x-api-key header.  Optional: leave empty to send
+    // requests anonymously (500 requests/day per IP).  A free key raises the limit; get
+    // one at https://www.adsb.lol/mmb.  Editable on the web config page.
+    static const char *ADSBLOL_API_KEY = "";
+
     // Local ADS-B receiver (tar1090 / readsb / dump1090)
     // Set to the IP or hostname of your receiver.  Leave empty to use OpenSky only.
     static const char *TAR1090_HOST = "";
