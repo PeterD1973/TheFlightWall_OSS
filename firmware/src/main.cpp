@@ -38,6 +38,13 @@ Configuration: UserConfiguration (location/filters/colors), TimingConfiguration 
 #include "utils/WifiProvisioner.h"
 #include "config/RuntimeConfig.h"
 
+// The Arduino loop task gets 8 KB of stack by default, and the deepest path through it is the
+// enrichment chain (FlightDataFetcher -> FallbackFlightFetcher x2 -> AdsbdbFetcher -> HttpJson ->
+// TLS handshake), which needs about 8.1 KB: with OpenSky as the route source it overflowed the
+// stack canary on the first adsbdb lookup (a TLS ECDH handshake alone is ~4 KB).  The extra
+// stack comes out of the heap at boot, before it fragments.
+SET_LOOP_TASK_STACK_SIZE(12 * 1024);
+
 // One HTTPS client shared by adsb.lol, adsbdb and hexdb.io, so
 // only a single TLS session (~40 KB of mbedTLS buffers) is ever live on this path.
 static HttpJson                   g_http;
@@ -498,10 +505,13 @@ void loop()
             Log.printf("Heading: %.0f\n", f.heading);
         }
 
-        Log.printf("Heap: free=%u maxAlloc=%u minFree=%u\n",
+        // stackLeft is the least stack the loop task has ever had spare, in bytes: it shows how
+        // close the deepest path so far came to overflowing.
+        Log.printf("Heap: free=%u maxAlloc=%u minFree=%u stackLeft=%u\n",
                    (unsigned)ESP.getFreeHeap(),
                    (unsigned)ESP.getMaxAllocHeap(),
-                   (unsigned)ESP.getMinFreeHeap());
+                   (unsigned)ESP.getMinFreeHeap(),
+                   (unsigned)uxTaskGetStackHighWaterMark(NULL));
         } // else (ensureWiFi)
     }
 
