@@ -26,6 +26,18 @@ namespace TimingConfiguration
     static const uint8_t  ADSBLOL_HANDSHAKE_TIMEOUT_SECONDS = 8;
     static const uint8_t  ADSBLOL_CONNECT_RETRIES         = 2;
 
+    // Flightradar24's internal feed (unofficial; see FlightRadar24Fetcher.h).  A fetch is a
+    // few KB, so these are tighter than adsb.lol's; one retry rides out a dead server behind
+    // Cloudflare without freezing the loop for long (worst case 2 x the handshake timeout).
+    static const uint32_t FR24_TIMEOUT_MS                = 15000;
+    static const uint32_t FR24_CONNECT_TIMEOUT_MS        = 3000;
+    static const uint8_t  FR24_HANDSHAKE_TIMEOUT_SECONDS = 8;
+    static const uint8_t  FR24_CONNECT_RETRIES           = 1;
+    // After a 401/403/429 the feed is left alone: this long the first time, doubling with
+    // each repeat refusal up to the cap, and reset by the first success (utils/SourceBackoff.h).
+    static const uint32_t FR24_REFUSED_BLOCK_MS     = 15UL * 60 * 1000;
+    static const uint32_t FR24_REFUSED_BLOCK_MAX_MS = 2UL * 60 * 60 * 1000;
+
     // Bound on the TLS handshake itself.  The core's default is 120 s, long enough
     // for an unreachable host to freeze the single-threaded main loop and display.
     static const uint32_t TLS_HANDSHAKE_TIMEOUT_SECONDS = 15;

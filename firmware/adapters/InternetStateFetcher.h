@@ -1,19 +1,22 @@
 #pragma once
 /*
-Purpose: The internet position source — adsb.lol or OpenSky — chosen by
+Purpose: The internet position source — adsb.lol, OpenSky or Flightradar24 — chosen by
 g_config.position_source (utils/PositionSource.h), adsb.lol by default.  It is the
 "secondary" in FallbackStateVectorFetcher, behind the local tar1090 receiver.
 
 The setting is read every fetch, so changing it on the web page takes effect on the
-next cycle with no restart.  The other source is kept as a fallback when the chosen
-one fails — but only if it can work: OpenSky cannot without credentials, so it is
-never tried then, and a wall set to OpenSky with no credentials falls through to
-adsb.lol rather than showing nothing.
+next cycle with no restart.  Another source is kept as a fallback when the chosen
+one fails (fallbackPositionSource) — but only if it can work: OpenSky cannot without
+credentials, so it is never tried then, and a wall set to OpenSky with no credentials
+falls through to adsb.lol rather than showing nothing.  Flightradar24, an unofficial
+scrape, runs only when chosen and is never a fallback; when it is chosen, adsb.lol is
+its fallback, so a refusal from FR24 leaves the wall on a source that is meant to be used.
 */
 
 #include "interfaces/BaseStateVectorFetcher.h"
 #include "adapters/OpenSkyFetcher.h"
 #include "adapters/AdsbLolFetcher.h"
+#include "adapters/FlightRadar24Fetcher.h"
 #include "config/RuntimeConfig.h"
 #include "utils/PositionSource.h"
 #include "utils/TelnetLogger.h"
@@ -23,8 +26,9 @@ adsb.lol rather than showing nothing.
 class InternetStateFetcher : public BaseStateVectorFetcher
 {
 public:
-    InternetStateFetcher(OpenSkyFetcher &openSky, AdsbLolFetcher &adsbLol)
-        : _openSky(openSky), _adsbLol(adsbLol) {}
+    InternetStateFetcher(OpenSkyFetcher &openSky, AdsbLolFetcher &adsbLol,
+                         FlightRadar24Fetcher &flightRadar24)
+        : _openSky(openSky), _adsbLol(adsbLol), _flightRadar24(flightRadar24) {}
 
     bool fetchStateVectors(double centerLat,
                            double centerLon,
@@ -33,9 +37,8 @@ public:
     {
         const bool haveCreds = _openSky.hasCredentials();
         const PositionSource chosen = resolvePositionSource(g_config.position_source);
-        const PositionSource other  = (chosen == POSITION_SOURCE_OPENSKY)
-                                          ? POSITION_SOURCE_ADSBLOL : POSITION_SOURCE_OPENSKY;
-        const bool otherUsable = (other == POSITION_SOURCE_ADSBLOL) || haveCreds;
+        const PositionSource other  = fallbackPositionSource(chosen);
+        const bool otherUsable = (other != POSITION_SOURCE_OPENSKY) || haveCreds;
 
         // Say what is in use, and what backs it up, whenever that changes (including the
         // first fetch) — so the log shows it once rather than every cycle.
@@ -85,8 +88,9 @@ private:
     // retries included, takes a few seconds).
     static constexpr uint32_t kAllocFailSkipMs = 10000;
 
-    OpenSkyFetcher &_openSky;
-    AdsbLolFetcher &_adsbLol;
+    OpenSkyFetcher       &_openSky;
+    AdsbLolFetcher       &_adsbLol;
+    FlightRadar24Fetcher &_flightRadar24;
     bool            _logged          = false;
     PositionSource  _lastChosen      = POSITION_SOURCE_ADSBLOL;
     bool            _lastOtherUsable = false;
@@ -94,14 +98,22 @@ private:
 
     static const char *name(PositionSource s)
     {
-        return s == POSITION_SOURCE_OPENSKY ? "OpenSky" : "adsb.lol";
+        switch (s)
+        {
+            case POSITION_SOURCE_OPENSKY:       return "OpenSky";
+            case POSITION_SOURCE_FLIGHTRADAR24: return "Flightradar24";
+            default:                            return "adsb.lol";
+        }
     }
 
     bool fetchFrom(PositionSource s, double lat, double lon, double km,
                    std::vector<StateVector> &out)
     {
-        return (s == POSITION_SOURCE_OPENSKY)
-            ? _openSky.fetchStateVectors(lat, lon, km, out)
-            : _adsbLol.fetchStateVectors(lat, lon, km, out);
+        switch (s)
+        {
+            case POSITION_SOURCE_OPENSKY:       return _openSky.fetchStateVectors(lat, lon, km, out);
+            case POSITION_SOURCE_FLIGHTRADAR24: return _flightRadar24.fetchStateVectors(lat, lon, km, out);
+            default:                            return _adsbLol.fetchStateVectors(lat, lon, km, out);
+        }
     }
 };

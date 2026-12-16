@@ -10,6 +10,7 @@
 #include "adapters/OwnerStore.h"
 #include "adapters/AirlineNameStore.h"
 #include "adapters/AircraftTypeStore.h"
+#include "adapters/IataCodeStore.h"
 #include "core/AirframeCache.h"
 #include "models/StateVector.h"
 #include "models/FlightInfo.h"
@@ -38,6 +39,12 @@ public:
                       AirlineNameStore       *airlineNames = nullptr,
                       AircraftTypeStore      *aircraftTypes = nullptr);
 
+    // The airport-code table, for turning the IATA codes of a route that arrived inside the
+    // position feed (Flightradar24) into the ICAO codes the airport tables are keyed by.
+    // Without it, or when it has no IATA index, an inline route is still used but is shown
+    // by its IATA codes alone and is not checked against the aircraft's position.
+    void setIataCodes(IataCodeStore *iata) { _iataCodes = iata; }
+
     size_t fetchFlights(std::vector<StateVector> &outStates,
                         std::vector<FlightInfo>  &outFlights);
 
@@ -50,11 +57,18 @@ private:
     OwnerStore             *_owners;
     AirlineNameStore       *_airlineNames;
     AircraftTypeStore      *_aircraftTypes;
+    IataCodeStore          *_iataCodes = nullptr;
 
     // Fills f.owner from the owner table, by transponder address.  Local file
     // reads only — no network — and applies to every category: a private jet may
     // fly under an airline-style operator callsign as easily as an N-number.
     void applyOwner(FlightInfo &f);
+
+    // Takes the route the position feed carried, when it has one and it fits where the
+    // aircraft is (core/InlineRoute.h), filling the airports, operator and flight number.
+    // True when it did, which means the route lookups can be skipped; false leaves `info`
+    // untouched for the normal lookups to fill.
+    bool applyInlineRoute(const StateVector &s, FlightInfo &info);
 
     // Fills f.aircraft_display_name_short / _full from the aircraft-type table, by
     // f.aircraft_code.  Used for every category: the table covers airliners, general

@@ -13,6 +13,7 @@ Configuration: UserConfiguration (location/filters/colors), TimingConfiguration 
 #include "config/WiFiConfiguration.h"
 #include "adapters/OpenSkyFetcher.h"
 #include "adapters/AdsbLolFetcher.h"
+#include "adapters/FlightRadar24Fetcher.h"
 #include "adapters/InternetStateFetcher.h"
 #include "adapters/Tar1090Fetcher.h"
 #include "adapters/FallbackStateVectorFetcher.h"
@@ -42,10 +43,11 @@ Configuration: UserConfiguration (location/filters/colors), TimingConfiguration 
 static HttpJson                   g_http;
 static OpenSkyFetcher             g_openSky;
 static AdsbLolFetcher             g_adsbLol(g_http);
+static FlightRadar24Fetcher       g_flightRadar24(g_http);
 static Tar1090Fetcher             g_tar1090;
 // Positions: local tar1090 first, else the internet source chosen in the config
-// (OpenSky or adsb.lol — see InternetStateFetcher).
-static InternetStateFetcher       g_internetState(g_openSky, g_adsbLol);
+// (adsb.lol, OpenSky or, opt-in, Flightradar24 — see InternetStateFetcher).
+static InternetStateFetcher       g_internetState(g_openSky, g_adsbLol, g_flightRadar24);
 static FallbackStateVectorFetcher g_stateFetcher(&g_tar1090, &g_internetState);
 static HexDbFetcher               g_hexDb(g_http);
 static AirportNameStore           g_airportNames;
@@ -322,6 +324,7 @@ void setup()
     g_fetcher = new FlightDataFetcher(&g_stateFetcher, &g_flightFetcher, g_http,
                                       &g_logoStore, &g_airportNames, &g_owners,
                                       &g_airlineNames, &g_aircraftTypes);
+    g_fetcher->setIataCodes(&g_iataCodes);
 
     // Force the first fetch to fire on the very first loop() iteration rather
     // than waiting a full FETCH_INTERVAL_SECONDS from boot.

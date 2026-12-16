@@ -88,8 +88,10 @@ struct RuntimeConfig
     char     adsblol_key[64];
 
     // Internet position source, used when no local tar1090 receiver answers.
-    // PositionSource: 0 = adsb.lol (default), 1 = OpenSky.  The other is the fallback
-    // when it has credentials.  Read every fetch, so a change applies at once.
+    // PositionSource: 0 = adsb.lol (default), 1 = OpenSky, 3 = Flightradar24 (unofficial,
+    // opt-in).  The other of adsb.lol / OpenSky is the fallback (OpenSky only when it has
+    // credentials); Flightradar24 falls back to adsb.lol and is never itself a fallback.
+    // Read every fetch, so a change applies at once.
     uint8_t  position_source;
 
     // Route lookup source priority

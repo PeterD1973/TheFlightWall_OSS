@@ -30,6 +30,25 @@ void test_opensky_only_when_chosen()
     TEST_ASSERT_EQUAL(POSITION_SOURCE_OPENSKY, resolvePositionSource(POSITION_SOURCE_OPENSKY));
 }
 
+void test_flightradar24_is_value_3_and_only_3()
+{
+    TEST_ASSERT_EQUAL(3, POSITION_SOURCE_FLIGHTRADAR24);
+    TEST_ASSERT_EQUAL(POSITION_SOURCE_FLIGHTRADAR24, resolvePositionSource(3));
+    // A stored 2 is the old build's adsb.lol and must never switch a wall onto the scrape.
+    TEST_ASSERT_EQUAL(POSITION_SOURCE_ADSBLOL, resolvePositionSource(2));
+}
+
+void test_flightradar24_is_never_a_fallback_and_falls_back_to_adsblol()
+{
+    TEST_ASSERT_EQUAL(POSITION_SOURCE_OPENSKY,  fallbackPositionSource(POSITION_SOURCE_ADSBLOL));
+    TEST_ASSERT_EQUAL(POSITION_SOURCE_ADSBLOL,  fallbackPositionSource(POSITION_SOURCE_OPENSKY));
+    TEST_ASSERT_EQUAL(POSITION_SOURCE_ADSBLOL,  fallbackPositionSource(POSITION_SOURCE_FLIGHTRADAR24));
+    // Whatever is chosen, the source tried second is never Flightradar24.
+    for (int v = 0; v < 256; ++v)
+        TEST_ASSERT_NOT_EQUAL(POSITION_SOURCE_FLIGHTRADAR24,
+                              fallbackPositionSource(resolvePositionSource((uint8_t)v)));
+}
+
 void test_retired_and_corrupt_values_fall_to_adsblol()
 {
     // The earlier build's 2 (adsb.lol) and anything else out of range.
@@ -194,6 +213,8 @@ int main(int, char **)
     UNITY_BEGIN();
     RUN_TEST(test_default_is_adsblol);
     RUN_TEST(test_opensky_only_when_chosen);
+    RUN_TEST(test_flightradar24_is_value_3_and_only_3);
+    RUN_TEST(test_flightradar24_is_never_a_fallback_and_falls_back_to_adsblol);
     RUN_TEST(test_retired_and_corrupt_values_fall_to_adsblol);
     RUN_TEST(test_number_accepts_ints_and_floats_only);
     RUN_TEST(test_altitude_numeric_is_airborne);
