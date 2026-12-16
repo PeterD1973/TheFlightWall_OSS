@@ -1,12 +1,18 @@
 #pragma once
 /*
-Purpose: Resolve an ICAO airport code to a short human-readable name.
+Purpose: Resolve an ICAO airport code to a short human-readable name and to a position.
 
 File format: /airports.bin in LittleFS — an 8-byte header followed by
 fixed-width records sorted by ICAO code, binary searched in place:
 
-    header:  "FWAP" | uint8 version | uint8 name_len | uint16 count (LE)
+    header:  "FWAP" | uint8 version (2) | uint8 name_len | uint16 count (LE)
     record:  char icao[4] (no terminator) | char name[name_len] (NUL-padded)
+             | int16 lat | int16 lon   (little-endian, in 0.01 degrees: about 1 km)
+
+The position is what lets a route be checked against where the aircraft is
+(core/RoutePlausibility.h).  It lives in this table rather than a table of its own because
+the filesystem is nearly full: each logo takes a whole 4 KB block, and a separate position
+table of the same airports failed to fit.
 
 The table lives in the filesystem rather than PROGMEM for two reasons: at ~93 KB
 it would crowd out the app partition, and keeping static data out of the binary
@@ -33,13 +39,20 @@ public:
     // Binary searches the table.  Returns true and fills outName on a hit.
     bool getAirportName(const String &airportIcao, String &outName);
 
+    // The airport's position in degrees.  False when it is not in the table.
+    bool getAirportPosition(const String &airportIcao, double &lat, double &lon);
+
     bool available() const { return _available; }
 
 private:
     // Upper bound on the on-disk name_len, so lookups can use a stack buffer.
     static constexpr uint8_t kMaxNameLen = 32;
     static constexpr uint8_t kIcaoLen    = 4;
+    static constexpr uint8_t kPosLen     = 4;      // int16 lat + int16 lon
     static constexpr uint8_t kHeaderLen  = 8;
+
+    // Finds the record for an ICAO code; fills `record` (kIcaoLen + _nameLen + kPosLen bytes).
+    bool findRecord(const String &airportIcao, uint8_t *record);
 
     bool     _available  = false;
     uint16_t _count      = 0;

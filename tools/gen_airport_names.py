@@ -2,8 +2,9 @@
 """
 Generate firmware/data/airports.bin from OurAirports public-domain data.
 
-The file is a sorted, fixed-record table of ICAO -> short display name, binary
-searched on-device by AirportNameStore.  It lives in LittleFS rather than
+The file is a sorted, fixed-record table of ICAO -> short display name and position, binary
+searched on-device by AirportNameStore.  The position lets the firmware check a route
+against where the aircraft actually is (firmware/core/RoutePlausibility.h).  It lives in LittleFS rather than
 PROGMEM: at ~93 KB it would not fit in the 1.25 MB app partition, and keeping
 it out of the binary leaves the OTA slot viable (both app slots must hold the
 firmware, so every byte in the binary costs twice).
@@ -34,10 +35,11 @@ CSV_URL = "https://davidmegginson.github.io/ourairports-data/airports.csv"
 OUT_PATH = Path(__file__).parent.parent / "firmware" / "data" / "airports.bin"
 
 MAGIC = b"FWAP"
-VERSION = 1
+VERSION = 2            # 2 added the position after each name
 NAME_LEN = 20          # the full-width display line is 20 chars at size-1
 ICAO_LEN = 4
-RECORD_LEN = ICAO_LEN + NAME_LEN
+POSITION_LEN = 4       # int16 latitude, int16 longitude, little-endian, in 0.01 degrees (~1 km)
+RECORD_LEN = ICAO_LEN + NAME_LEN + POSITION_LEN
 HEADER_LEN = 8
 
 # Characters unicodedata cannot decompose into ASCII.  The Adafruit GFX built-in
@@ -114,19 +116,39 @@ def shorten(name, municipality):
     return result[:NAME_LEN].rstrip(), "truncated"
 
 
-def select(rows):
-    """Scheduled-service airports with a 4-letter alpha ICAO, deduplicated, sorted."""
+def load_extras():
+    """ICAO codes from tools/data/airport_extras.csv: airports wanted although unscheduled."""
+    path = Path(__file__).parent / "data" / "airport_extras.csv"
+    if not path.exists():
+        return set()
+    with open(path, encoding="utf-8", newline="") as handle:
+        lines = [ln for ln in handle if ln.strip() and not ln.lstrip().startswith("#")]
+    return {(row.get("icao") or "").strip().upper() for row in csv.DictReader(lines)} - {""}
+
+
+def select(rows, extras=frozenset()):
+    """
+    Airports with a 4-letter alpha ICAO, deduplicated, sorted: those with scheduled service,
+    plus any named in the extras file.
+    """
     entries, seen = [], set()
     for row in rows:
         icao = row.get("ident", "").strip().upper()
         if len(icao) != ICAO_LEN or not icao.isalpha() or icao in seen:
             continue
-        if row.get("scheduled_service", "").strip() != "yes":
+        if row.get("scheduled_service", "").strip() != "yes" and icao not in extras:
             continue
         name, rule = shorten(row.get("name", ""), row.get("municipality", ""))
         if not name:
             continue
-        entries.append((icao, name, rule))
+        try:
+            lat = int(round(float(row["latitude_deg"]) * 100))
+            lon = int(round(float(row["longitude_deg"]) * 100))
+        except (KeyError, ValueError):
+            continue
+        if not (-9000 <= lat <= 9000 and -18000 <= lon <= 18000):
+            continue
+        entries.append((icao, name, rule, lat, lon))
         seen.add(icao)
     entries.sort(key=lambda e: e[0])
     return entries
@@ -149,30 +171,36 @@ def main():
             content = response.read().decode("utf-8")
         rows = list(csv.DictReader(content.splitlines()))
 
-    entries = select(rows)
+    extras = load_extras()
+    entries = select(rows, extras)
+    missing = sorted(extras - {e[0] for e in entries})
+    if missing:
+        print(f"WARNING: not found in the airport data, so not included: {', '.join(missing)}",
+              file=sys.stderr)
     if not entries:
         sys.exit("No airports selected — is the CSV in the expected format?")
 
     if args.dump:
-        for icao, name, rule in entries:
-            print(f"{icao}  {name:<{NAME_LEN}}  [{rule}]")
+        for icao, name, rule, lat, lon in entries:
+            print(f"{icao}  {name:<{NAME_LEN}}  [{rule}]  {lat / 100:.2f},{lon / 100:.2f}")
         return
 
     blob = bytearray()
     blob += MAGIC
     blob += struct.pack("<BBH", VERSION, NAME_LEN, len(entries))
     assert len(blob) == HEADER_LEN
-    for icao, name, _ in entries:
+    for icao, name, _, lat, lon in entries:
         blob += icao.encode("ascii")
         blob += name.encode("ascii").ljust(NAME_LEN, b"\0")
+        blob += struct.pack("<hh", lat, lon)
 
     OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
     OUT_PATH.write_bytes(blob)
 
     rules = {}
-    for _, _, rule in entries:
+    for _, _, rule, _, _ in entries:
         rules[rule] = rules.get(rule, 0) + 1
-    average = sum(len(name) for _, name, _ in entries) / len(entries)
+    average = sum(len(name) for _, name, _, _, _ in entries) / len(entries)
 
     print(f"Written {OUT_PATH}", file=sys.stderr)
     print(f"  {len(entries)} airports, {len(blob)} bytes "
