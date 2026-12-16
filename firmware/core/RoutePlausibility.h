@@ -18,7 +18,11 @@ origin -> destination):
              both sources agreed on, only one failed it, and that one was wrong in both.
   heading    the aircraft is not flying more than 110 degrees away from the destination.
              Stricter and noisier (a departure or a hold points anywhere), so it is used
-             only to choose between two routes that both pass the distance test.
+             only to choose between two routes that both pass the distance test, and only
+             while the aircraft is clear of both airports: within kHeadingFreeZoneKm of
+             either end it is in the circuit, a departure turn or a hold, and can be
+             heading anywhere (BAW32J, Heathrow -> Munich, climbing west 6 km out, was
+             rejected as "flying away from Munich").  The heading still ranks routes there.
   unknown    an airport with no position leaves the route unjudged, and unjudged routes are
              never rejected, so a missing airport degrades to the old behaviour.
 
@@ -57,6 +61,7 @@ namespace RoutePlausibility
     constexpr double kExtraFraction   = 0.20;    // allowed extra, as a share of the direct distance
     constexpr double kExtraFloorKm    = 60.0;    // ...but never less than this
     constexpr double kHeadingLimitDeg = 110.0;
+    constexpr double kHeadingFreeZoneKm = 50.0;   // no heading rejection this close to either airport
     constexpr double kPi              = 3.14159265358979323846;
 
     inline double toRad(double d) { return d * kPi / 180.0; }
@@ -92,6 +97,7 @@ namespace RoutePlausibility
         double directKm = 0;
         double extraKm = 0;
         double headingErrorDeg = 0;    // 0 when the heading is unknown
+        bool   nearAirport = false;    // within kHeadingFreeZoneKm of the origin or destination
 
         bool distanceFits() const
         {
@@ -99,7 +105,7 @@ namespace RoutePlausibility
         }
         bool strictFits() const
         {
-            return distanceFits() && (!known || headingErrorDeg <= kHeadingLimitDeg);
+            return distanceFits() && (!known || nearAirport || headingErrorDeg <= kHeadingLimitDeg);
         }
         // Lower is a better fit; only used to rank legs that already pass.
         double score() const
@@ -118,7 +124,9 @@ namespace RoutePlausibility
             return m;
         m.known    = true;
         m.directKm = distanceKm(o, d);
-        m.extraKm  = distanceKm(o, aircraft) + distanceKm(aircraft, d) - m.directKm;
+        const double toOrigin = distanceKm(o, aircraft), toDest = distanceKm(aircraft, d);
+        m.extraKm  = toOrigin + toDest - m.directKm;
+        m.nearAirport = std::fmin(toOrigin, toDest) < kHeadingFreeZoneKm;
         m.headingErrorDeg = std::isfinite(headingDeg)
                           ? angleDiffDeg(bearingDeg(aircraft, d), headingDeg) : 0.0;
         return m;
