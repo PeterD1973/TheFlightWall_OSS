@@ -10,6 +10,7 @@
 #include "adapters/OwnerStore.h"
 #include "adapters/AirlineNameStore.h"
 #include "adapters/AircraftTypeStore.h"
+#include "core/AirframeCache.h"
 #include "models/StateVector.h"
 #include "models/FlightInfo.h"
 #include "utils/HttpJson.h"
@@ -60,6 +61,15 @@ private:
     // aviation, helicopters and military types.  A type with no entry is left to show its
     // ICAO code.
     void applyAircraftNames(FlightInfo &f);
+
+    // Registration and type for a GA or military aircraft the position feed gave a gap for
+    // (OpenSky gives neither).  Answered from the cache when it can be; otherwise asks the
+    // enrichment fetcher while `budget` lasts and `mayFetch` allows, and remembers the
+    // answer either way.  Fills only what is still empty, and returns true if it set
+    // something.  The cache is by transponder address, so it outlives the per-cycle rebuild
+    // of these flights.
+    bool applyAirframe(FlightInfo &f, unsigned long nowMs, int &budget, bool mayFetch);
+    Airframe::Cache _airframes;
 
     // Type code -> names, remembered between cycles, misses included.  GA and military
     // flights are rebuilt every cycle rather than cached, so without this each one would

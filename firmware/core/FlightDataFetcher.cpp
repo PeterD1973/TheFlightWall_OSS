@@ -7,8 +7,10 @@ Flow:
    its gaps, then AeroAPI / OpenSky as fallbacks),
    then humanise it from local LittleFS tables: aircraft type names, curated airline
    names and airport names.  Nothing here needs the network.
-   Military and GA: admitted from the state vector alone.  Neither has route
-   data in any source we use, so a lookup would only spend the API budget.
+   Military and GA: admitted from the state vector.  Neither has route data in any
+   source we use, so there is no route lookup.  When the feed left out the registration
+   or type (OpenSky always does), one cached airframe lookup by transponder address
+   fills them in — nearest aircraft first, a few per cycle (core/AirframeCache.h).
 4) Sort by distance (nearest first).
 Output: fills outStates/outFlights with EVERYTHING seen, so the radar scope can
 plot all of it.  Which of those the cards and the radar detail column may
@@ -103,6 +105,54 @@ void FlightDataFetcher::applyAircraftNames(FlightInfo &f)
         f.aircraft_display_name_full = it->second.fullName;
 }
 
+bool FlightDataFetcher::applyAirframe(FlightInfo &f, unsigned long nowMs, int &budget,
+                                      bool mayFetch)
+{
+    if (f.icao24.length() == 0)
+        return false;
+    if (!Airframe::wantsLookup(f.registration.length() > 0, f.aircraft_code.length() > 0, true))
+        return false;
+
+    std::string key(f.icao24.c_str());
+    for (char &c : key)
+        c = (char)toupper((unsigned char)c);
+
+    const Airframe::Entry *hit = _airframes.find(key, nowMs);
+    if (!hit)
+    {
+        if (!mayFetch || budget <= 0 || !_flightFetcher)
+            return false;
+        --budget;
+
+        String reg, type;
+        const AirframeResult r = _flightFetcher->lookupAirframe(f.icao24, reg, type);
+        const Airframe::Kind kind = r == AirframeResult::Found    ? Airframe::Kind::Found
+                                  : r == AirframeResult::NotFound ? Airframe::Kind::NotFound
+                                                                  : Airframe::Kind::Failed;
+        _airframes.put(key, kind, std::string(reg.c_str()), std::string(type.c_str()), nowMs);
+        Log.printf("FlightDataFetcher: airframe %s -> reg=%s type=%s (%s)\n", key.c_str(),
+                   reg.length() ? reg.c_str() : "-", type.length() ? type.c_str() : "-",
+                   kind == Airframe::Kind::Found    ? "found"
+                 : kind == Airframe::Kind::NotFound ? "unknown" : "lookup failed, will retry");
+        hit = _airframes.find(key, nowMs);
+        if (!hit)
+            return false;
+    }
+
+    bool set = false;
+    if (f.registration.length() == 0 && !hit->registration.empty())
+    {
+        f.registration = hit->registration.c_str();
+        set = true;
+    }
+    if (f.aircraft_code.length() == 0 && !hit->type.empty())
+    {
+        f.aircraft_code = hit->type.c_str();
+        set = true;
+    }
+    return set;
+}
+
 size_t FlightDataFetcher::fetchFlights(std::vector<StateVector> &outStates,
                                        std::vector<FlightInfo> &outFlights)
 {
@@ -161,6 +211,10 @@ size_t FlightDataFetcher::fetchFlights(std::vector<StateVector> &outStates,
     // admitted without spending any further network calls.
     bool lookupsExhausted = false;
 
+    // GA and military aircraft whose feed gave no registration or type may cost an airframe
+    // lookup each; this many per cycle, nearest first (core/AirframeCache.h).
+    int airframeBudget = Airframe::kLookupsPerCycle;
+
     for (const StateVector &s : outStates)
     {
         ++stateIdx;
@@ -181,6 +235,12 @@ size_t FlightDataFetcher::fetchFlights(std::vector<StateVector> &outStates,
         {
             FlightInfo basic = makeBasicFlight(s, category);
             applyOwner(basic);
+            // The cache is free to read; the network only for an aircraft the cards will
+            // describe, and not once the nearest-only display already has its flight.
+            if (applyAirframe(basic, nowMs, airframeBudget,
+                              !lookupsExhausted && isDisplayable(basic)) &&
+                s.callsign.length() == 0 && basic.registration.length())
+                basic.ident = basic.registration;     // was the bare address
             applyAircraftNames(basic);       // "R44" shows as "Robinson R44", from the local table
             outFlights.push_back(basic);
 

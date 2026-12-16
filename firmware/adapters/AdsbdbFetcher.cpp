@@ -128,6 +128,31 @@ void AdsbdbFetcher::applyRoute(FlightInfo &out, const RoutePlausibility::RouteLe
 }
 
 // ---------------------------------------------------------------------------
+AirframeResult AdsbdbFetcher::lookupAirframe(const String &icao24,
+                                             String       &registration,
+                                             String       &typeCode)
+{
+    if (icao24.length() == 0)
+        return AirframeResult::Unavailable;
+
+    // Into a scratch record, so the owner or operator these records also carry never
+    // reaches a GA or military flight.
+    FlightInfo scratch;
+    bool answered = lookupAircraft(icao24, scratch) != HttpJsonResult::Failed;
+
+    if (scratch.aircraft_code.length() == 0 || scratch.registration.length() == 0)
+        if (_hexdb.lookupAircraft(icao24, scratch) != HttpJsonResult::Failed)
+            answered = true;
+
+    if (scratch.registration.length() == 0 && scratch.aircraft_code.length() == 0)
+        return answered ? AirframeResult::NotFound : AirframeResult::Unavailable;
+
+    if (scratch.registration.length())  registration = scratch.registration;
+    if (scratch.aircraft_code.length()) typeCode     = scratch.aircraft_code;
+    return AirframeResult::Found;
+}
+
+// ---------------------------------------------------------------------------
 bool AdsbdbFetcher::fetchFlightInfo(const String &callsign,
                                     const String &icao24,
                                     FlightInfo   &outInfo)

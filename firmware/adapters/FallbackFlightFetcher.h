@@ -88,6 +88,15 @@ public:
         return primaryOk || secondaryOk;
     }
 
+    // Airframe lookups go to the primary only: AeroAPI is paid, keyed by flight rather than
+    // by airframe, and this traffic has no route for it to find.
+    AirframeResult lookupAirframe(const String &icao24,
+                                  String       &registration,
+                                  String       &typeCode) override
+    {
+        return _primary->lookupAirframe(icao24, registration, typeCode);
+    }
+
     void setPrimary(BaseFlightFetcher *p)   { _primary   = p; }
     void setSecondary(BaseFlightFetcher *s) { _secondary = s; }
 

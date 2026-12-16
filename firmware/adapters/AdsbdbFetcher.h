@@ -57,6 +57,13 @@ public:
                          const String &icao24,
                          FlightInfo   &outInfo) override;
 
+    // The airframe alone: adsbdb's aircraft record, then hexdb.io's for whatever is still
+    // missing.  No route lookup, no owner or operator — only registration and ICAO type
+    // leave this call.
+    AirframeResult lookupAirframe(const String &icao24,
+                                  String       &registration,
+                                  String       &typeCode) override;
+
 private:
     HttpJson         &_http;
     HexDbFetcher     &_hexdb;

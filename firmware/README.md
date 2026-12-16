@@ -320,7 +320,7 @@ Until now only airline flights with a known route ever reached the display. The 
 | **Airline** | An airline-style callsign: a 2–3 letter operator code then a digit (`BAW117`). |
 | **GA** | Everything else — registrations used as callsigns, aircraft broadcasting no callsign at all, anything unidentified. |
 
-Military and GA aircraft are built straight from the ADS-B data. Neither has route data in any source this project uses, so looking them up would only spend the API budget; they cost no extra network calls.
+Military and GA aircraft are built from the ADS-B data. Neither has route data in any source this project uses, so there is no route lookup. The airframe is the exception: when the position feed leaves out the registration or the type, one lookup by transponder address (adsbdb, then hexdb.io for anything still missing) fills them in. OpenSky never sends either field, so with OpenSky every such aircraft needs it; adsb.lol and tar1090 usually send both and rarely need it. The answer is remembered by address (12 hours when found, 1 hour when the sources have no such aircraft, 1 minute after a failure), at most three lookups are made per cycle, nearest aircraft first, and none are made for an aircraft the cards will not describe or once the nearest-only display already has its flight. Only the registration and type are taken, never the registered owner, so a University Air Squadron Tutor reads "Grob G115" and G-BYXA, not "Ministry of Defence". The feed's military flag is not available from OpenSky, so a military aircraft with a civil-looking callsign still reads as GA there; the lookup does not change that.
 
 Which of them the cards and the radar detail column describe is controlled by **Show Military Aircraft** and **Show GA / Private Aircraft** in the web UI, both off by default so a fresh install behaves exactly as before. When on, a card for such an aircraft shows its callsign where the airline name would be, and `Military` (or `Private` for a known owner) where the route would be. Anything else with no route says `No route`.
 
@@ -386,7 +386,7 @@ The firmware can be built and uploaded to the ESP32 using [PlatformIO](https://p
 
 ## Tests
 
-The Arduino-free parts of the data path (route parsing, the JSON field filters and the readsb row reader, checked against real adsbdb, hexdb.io and adsb.lol responses, the position-source selection rule, the METAR reader checked against real aviationweather.gov rows, and the name-table reader run against the generated `airlines.bin` and `aircraft.bin`) have host-side tests that need no hardware:
+The Arduino-free parts of the data path (route parsing, the JSON field filters and the readsb row reader, checked against real adsbdb, hexdb.io and adsb.lol responses, the position-source selection rule, the airframe lookup cache, the METAR reader checked against real aviationweather.gov rows, and the name-table reader run against the generated `airlines.bin` and `aircraft.bin`) have host-side tests that need no hardware:
 
 ```
 cd firmware
