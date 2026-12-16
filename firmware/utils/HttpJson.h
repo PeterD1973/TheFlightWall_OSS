@@ -85,6 +85,11 @@ public:
     // breaker: a dead resolver says nothing about the host.  See utils/DnsHealth.h.
     bool lastFailureWasDns() const { return _lastDnsFailed; }
 
+    // True when the last connect failed because there was no memory for a TLS session
+    // (-32512).  Retrying at once is pointless, and so is trying another HTTPS source;
+    // see utils/TlsHealth.h.
+    bool lastFailureWasTlsAlloc() const { return _lastTlsAllocFailed; }
+
     // Drop the connection and free its TLS buffers.
     void close() { _secure.stop(); }
 
@@ -93,6 +98,7 @@ private:
     bool             _secureInit = false;
     int              _lastStatus = -1;
     bool             _lastDnsFailed = false;
+    bool             _lastTlsAllocFailed = false;
     String           _lastHost;       // host of the previous request, for stale-socket detection
 
     static bool    resolveHost(const String &host);

@@ -18,6 +18,7 @@ adsb.lol rather than showing nothing.
 #include "utils/PositionSource.h"
 #include "utils/TelnetLogger.h"
 #include "utils/DnsHealth.h"
+#include "utils/TlsHealth.h"
 
 class InternetStateFetcher : public BaseStateVectorFetcher
 {
@@ -61,12 +62,25 @@ public:
             return false;
         }
 
+        // Likewise for memory: a TLS session that has just not fitted will not fit for
+        // the other source a moment later either.
+        if (TlsHealth::allocFailedWithin(kAllocFailSkipMs))
+        {
+            Log.printf("InternetStateFetcher: %s failed for lack of TLS memory — not trying %s\n",
+                       name(chosen), name(other));
+            return false;
+        }
+
         Log.printf("InternetStateFetcher: %s failed — trying %s\n", name(chosen), name(other));
         out.clear();    // discard any partial results
         return fetchFrom(other, centerLat, centerLon, radiusKm, out);
     }
 
 private:
+    // How recent an allocation failure must be to count as this fetch's (a fetch,
+    // retries included, takes a few seconds).
+    static constexpr uint32_t kAllocFailSkipMs = 10000;
+
     OpenSkyFetcher &_openSky;
     AdsbLolFetcher &_adsbLol;
     bool            _logged          = false;

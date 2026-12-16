@@ -17,6 +17,10 @@ public:
                          const String &icao24,
                          FlightInfo   &outInfo) override;
 
+    // Drop the kept-alive connection and free its TLS buffers, so another HTTPS
+    // client can have the memory (two live sessions do not fit).
+    void close() { _client.stop(); }
+
 private:
     // Persistent TLS client — shared across all calls in a cycle so that only
     // the first request in each cycle pays for the full TLS handshake.

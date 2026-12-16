@@ -54,8 +54,13 @@ static IataCodeStore              g_iataCodes;
 static OwnerStore                 g_owners;
 static OpenSkyRouteFetcher        g_openSkyRoute(g_openSky, g_iataCodes);
 // Chain: adsbdb (hexdb for its gaps) → AeroAPI (if key set) → OpenSky flights endpoint (if creds set)
-static FallbackFlightFetcher      g_aeroApiFallback(&g_aeroApi, &g_openSkyRoute);
-static FallbackFlightFetcher      g_flightFetcher(&g_adsbdb, &g_aeroApiFallback);
+// Each level closes the HTTPS session it has been using before the next one opens its
+// own: adsbdb/hexdb share g_http, AeroAPI keeps its connection alive, and OpenSky opens
+// a client of its own — two live sessions at once do not fit in the heap.
+static FallbackFlightFetcher      g_aeroApiFallback(&g_aeroApi, &g_openSkyRoute,
+                                                    []() { g_aeroApi.close(); });
+static FallbackFlightFetcher      g_flightFetcher(&g_adsbdb, &g_aeroApiFallback,
+                                                  []() { g_http.close(); });
 static LocalLogoStore             g_logoStore;
 static AirlineNameStore           g_airlineNames;
 static AircraftTypeStore          g_aircraftTypes;

@@ -22,6 +22,7 @@ Usage in main.cpp:
     g_fetcher = new FlightDataFetcher(&g_stateFetcher, &g_flightFetcher, g_http, &g_logoStore);
 */
 
+#include <functional>
 #include "interfaces/BaseFlightFetcher.h"
 #include "models/FlightInfo.h"
 #include "utils/TelnetLogger.h"
@@ -29,9 +30,14 @@ Usage in main.cpp:
 class FallbackFlightFetcher : public BaseFlightFetcher
 {
 public:
-    FallbackFlightFetcher(BaseFlightFetcher *primary,
-                          BaseFlightFetcher *secondary)
-        : _primary(primary), _secondary(secondary) {}
+    // `releaseTls`, when given, runs before the secondary is tried.  Each HTTPS client
+    // holds ~40 KB of TLS buffers while its connection is open, and two live sessions do
+    // not fit in this heap (MBEDTLS_ERR_SSL_ALLOC_FAILED, -32512): pass whatever closes
+    // the primary's session so the secondary has the memory to itself.
+    FallbackFlightFetcher(BaseFlightFetcher     *primary,
+                          BaseFlightFetcher     *secondary,
+                          std::function<void()>  releaseTls = nullptr)
+        : _primary(primary), _secondary(secondary), _releaseTls(std::move(releaseTls)) {}
 
     bool fetchFlightInfo(const String &callsign,
                          const String &icao24,
@@ -48,6 +54,9 @@ public:
         // ── Fallback ───────────────────────────────────────────────────────
         Log.printf("FallbackFlightFetcher: %s — no route from primary, trying fallback\n",
                    callsign.c_str());
+
+        if (_releaseTls)
+            _releaseTls();
 
         FlightInfo secondary;
         bool secondaryOk = _secondary->fetchFlightInfo(callsign, icao24, secondary);
@@ -85,4 +94,5 @@ public:
 private:
     BaseFlightFetcher *_primary;
     BaseFlightFetcher *_secondary;
+    std::function<void()> _releaseTls;
 };

@@ -159,6 +159,8 @@ bool AdsbdbFetcher::fetchFlightInfo(const String &callsign,
     // ── hexdb.io, for the fields adsbdb did not supply ──────────────────────
     ++_flights;
     bool triedHexdbRoute = false, triedHexdbAircraft = false;
+    // hexdb asked and did not answer (as opposed to answering "no such entry").
+    bool hexdbRouteFailed = false, hexdbAircraftFailed = false;
     const char *routeSrc = "none";
     String routeNote;
 
@@ -171,6 +173,8 @@ bool AdsbdbFetcher::fetchFlightInfo(const String &callsign,
         const HttpJsonResult hr = _hexdb.lookupRouteString(callsign, hexRoute);
         if (hr != HttpJsonResult::Failed)
             answered = true;
+        else
+            hexdbRouteFailed = true;
 
         using namespace RoutePlausibility;
         RouteLeg adsbdbLeg{std::string(adsbdbRoute.originIcao.c_str()),
@@ -225,6 +229,8 @@ bool AdsbdbFetcher::fetchFlightInfo(const String &callsign,
             ++_routeFallbacks;
             if (_hexdb.lookupRoute(callsign, outInfo) != HttpJsonResult::Failed)
                 answered = true;
+            else
+                hexdbRouteFailed = true;
             if (outInfo.origin.code_icao.length() && outInfo.destination.code_icao.length())
                 routeSrc = "hexdb";
         }
@@ -235,6 +241,8 @@ bool AdsbdbFetcher::fetchFlightInfo(const String &callsign,
         ++_aircraftFallbacks;
         if (_hexdb.lookupAircraft(icao24, outInfo) != HttpJsonResult::Failed)
             answered = true;
+        else
+            hexdbAircraftFailed = true;
     }
 
     // Nothing but the callsign to go on for the operator: its letter prefix.
@@ -276,6 +284,21 @@ bool AdsbdbFetcher::fetchFlightInfo(const String &callsign,
                    (unsigned)_routeFallbacks, (unsigned)_flights,
                    (unsigned)_routeSwitched, (unsigned)_routeDropped,
                    (unsigned)_aircraftFallbacks, (unsigned)_flights);
+
+    // adsbdb having answered is not enough when hexdb, the source for what adsbdb
+    // lacked, failed and that field is still empty: the flight would be cached as
+    // route-less (or type-less) for the whole failed-lookup TTL on the strength of a
+    // transient error.  Report it as not answered so the next cycle asks again.
+    const bool haveRoute = outInfo.origin.code_icao.length() > 0 &&
+                           outInfo.destination.code_icao.length() > 0;
+    if ((hexdbRouteFailed && !haveRoute) ||
+        (hexdbAircraftFailed && outInfo.aircraft_code.length() == 0))
+    {
+        if (answered)
+            Log.printf("AdsbdbFetcher: %s — hexdb did not answer, so the result is not final\n",
+                       callsign.c_str());
+        answered = false;
+    }
 
     return answered;
 }

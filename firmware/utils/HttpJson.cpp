@@ -6,6 +6,7 @@ the notes in HttpJson.h.
 #include "utils/HttpJson.h"
 #include "utils/TelnetLogger.h"
 #include "utils/DnsHealth.h"
+#include "utils/TlsHealth.h"
 #include "lwip/dns.h"
 
 String HttpJson::hostOf(const String &url)
@@ -49,7 +50,8 @@ HttpJsonResult HttpJson::getJson(const String          &url,
     const String host   = hostOf(url);
     const bool   reused = _secure.connected() && host == _lastHost;
     _lastHost = host;
-    _lastDnsFailed = false;
+    _lastDnsFailed      = false;
+    _lastTlsAllocFailed = false;
 
     // Resolve first, unless a live socket makes it unnecessary.  HTTPClient reports a
     // failed lookup as an ordinary "connect failed", which the retry below would then
@@ -83,8 +85,12 @@ HttpJsonResult HttpJson::getJson(const String          &url,
         // round-robin host with one dead server would otherwise fail until the entry
         // expires.  (The core calls dns_gethostbyname() from the user task the same
         // way, so flushing the cache from here is no less safe.)
+        //
+        // Not when the connect failed for lack of memory: nothing has changed on the
+        // heap a few milliseconds later, so the retries would only fail again.
         for (uint8_t i = 0; i < opts.connectRetries &&
                             result == HttpJsonResult::Failed &&
+                            !_lastTlsAllocFailed &&
                             _lastStatus == HTTPC_ERROR_CONNECTION_REFUSED; ++i)
         {
             Log.printf("HttpJson: connect to %s failed — fresh DNS lookup, retry %u/%u\n",
@@ -168,6 +174,16 @@ HttpJsonResult HttpJson::attempt(const String &url, JsonDocument &doc,
             if (tlsErr != 0)
                 Log.printf(" — TLS error %d: %s", tlsErr, tls);
             Log.println();
+
+            // Only a connect failure can be an allocation failure, and only then is
+            // lastError() fresh (a failed lookup returns before setting it).
+            if (code == HTTPC_ERROR_CONNECTION_REFUSED && tlsErr == TlsHealth::kSslAllocFailed)
+            {
+                _lastTlsAllocFailed = true;
+                TlsHealth::recordAllocFailure();
+                Log.printf("HttpJson: no room for a TLS session — %s\n",
+                           TlsHealth::heapSummary().c_str());
+            }
         }
         else
             Log.printf("HttpJson: HTTP %d for %s\n", code, url.c_str());
