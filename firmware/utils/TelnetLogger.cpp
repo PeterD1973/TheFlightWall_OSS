@@ -23,16 +23,8 @@ TelnetLogger::TelnetLogger()
 // Falls back to "[--:--:--] " if NTP has not yet synced.
 static void makeTimestamp(char *buf, size_t bufLen)
 {
-    time_t utcNow = time(nullptr);
-    if (utcNow < 946684800L)   // pre-year-2000 → NTP not yet synced
-    {
-        strncpy(buf, "[--:--:--] ", bufLen);
-        buf[bufLen - 1] = '\0';
-        return;
-    }
-    time_t localNow = utcNow + (time_t)((int32_t)g_config.utc_offset_minutes * 60);
     struct tm tmBuf;
-    if (!gmtime_r(&localNow, &tmBuf))
+    if (!currentLocalTime(tmBuf))   // NTP not yet synced (or conversion failed)
     {
         strncpy(buf, "[--:--:--] ", bufLen);
         buf[bufLen - 1] = '\0';

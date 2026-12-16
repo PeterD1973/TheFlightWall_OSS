@@ -27,6 +27,7 @@ Configuration: UserConfiguration (location/filters/colors), TimingConfiguration 
 #include "adapters/AircraftTypeStore.h"
 #include "adapters/IataCodeStore.h"
 #include "adapters/OwnerStore.h"
+#include "adapters/MetarFetcher.h"
 #include "core/FlightDataFetcher.h"
 #include "core/FlightFilter.h"
 #include "adapters/NeoMatrixDisplay.h"
@@ -64,6 +65,7 @@ static FallbackFlightFetcher      g_flightFetcher(&g_adsbdb, &g_aeroApiFallback,
 static LocalLogoStore             g_logoStore;
 static AirlineNameStore           g_airlineNames;
 static AircraftTypeStore          g_aircraftTypes;
+static MetarFetcher               g_metar(g_http);
 static FlightDataFetcher         *g_fetcher = nullptr;
 static NeoMatrixDisplay g_display;
 
@@ -148,9 +150,12 @@ static void startNetworkServicesOnce()
 
     // Synchronise to UTC wall-clock time for night-mode scheduling.
     // SNTP syncs in the background; night-mode reads time(nullptr) and
-    // applies g_config.utc_offset_minutes, so only UTC is needed here.
+    // applies the configured time zone, so only UTC is needed here.
     configTime(0, 0, "pool.ntp.org", "time.nist.gov");
     Log.println("NTP sync started (pool.ntp.org)");
+    // configTime() has just reset the process time zone to UTC; put the user's zone
+    // (and its daylight saving rules) back.
+    applyTimezone();
 
     g_webConfig.begin(80);  // start HTTP config + log UI
 
@@ -178,6 +183,7 @@ void setup()
     // Load config first so g_config is fully populated before any component reads it.
     // initialize() calls setBrightness8(g_config.display_brightness) — must be non-zero.
     loadConfig();
+    applyTimezone();      // local time (clock screen, night mode, log timestamps) follows the saved zone
 
     // Reconfigure the flight-fetcher chain based on the saved priority setting.
     // Default:          adsbdb (+ hexdb for its gaps) → AeroAPI → OpenSky
@@ -488,6 +494,18 @@ void loop()
                    (unsigned)ESP.getMaxAllocHeap(),
                    (unsigned)ESP.getMinFreeHeap());
         } // else (ensureWiFi)
+    }
+
+    // Weather for the nearest airport, fetched only while there is nothing else to
+    // look at: no flight is visible in the current view (see noFlightsVisible()), so
+    // the wall would otherwise be blank, and the user has not turned the weather off
+    // (the clock is shown instead).  Skipped with the screen off at night and when
+    // there is no network, like the flight fetch above.
+    if (g_config.show_weather && !screenOffAtNight && noFlightsVisible(g_flights) &&
+        WiFi.status() == WL_CONNECTED && g_metar.due(millis()))
+    {
+        if (g_metar.update(millis()))
+            g_display.setWeather(g_metar.latest());
     }
 
     // Update display once per second — the HUB75 DMA engine refreshes the panel

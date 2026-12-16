@@ -12,6 +12,8 @@ Responsibilities:
 #include "core/FlightFilter.h"
 #include "core/RouteText.h"
 #include "core/NameFit.h"
+#include "config/TimingConfiguration.h"
+#include <time.h>
 
 // ── Layout constants ─────────────────────────────────────────────────────────
 static constexpr int kOuterBorder = 1;
@@ -1041,6 +1043,56 @@ void NeoMatrixDisplay::displayFlights(const std::vector<FlightInfo> &flights)
         current = &flights[_currentSourceIndex];
     }
 
+    // Nothing to look at: show the weather, or the time, instead of a blank panel.
+    // Weather is the default; with it switched off in the config, or when there is no
+    // observation to show yet, it is the local time — once the clock is known.  If
+    // neither is available the views below draw what they always did ("..." or an
+    // empty radar scope).  Checked before the views because it replaces the radar's
+    // empty-scope case.  The first paint after the screen changes is a full redraw, so
+    // no layout is ever drawn over another.
+    IdleScreen idle = IdleScreen::None;
+    struct tm  localNow;
+    const bool haveTime = currentLocalTime(localNow);
+    if (noFlightsVisible(flights))
+    {
+        if (g_config.show_weather && _hasWeather) idle = IdleScreen::Weather;
+        else if (haveTime)                        idle = IdleScreen::Clock;
+    }
+    if (idle != _idleScreen)
+    {
+        _idleScreen           = idle;
+        _needsFullRedraw      = true;
+        _needsTelemetryUpdate = false;
+        _renderedMinute       = -1;
+    }
+    if (idle == IdleScreen::Weather)
+    {
+        // New flight data (invalidate()) changes nothing here; only a new
+        // observation, a view/flip/brightness change, or the switch above does.
+        if (_needsFullRedraw || _weatherVersion != _renderedWeatherVersion)
+        {
+            _needsFullRedraw         = false;
+            _renderedWeatherVersion  = _weatherVersion;
+            _renderedCallsign        = "";
+            displayWeather();
+        }
+        _needsTelemetryUpdate = false;
+        return;
+    }
+    if (idle == IdleScreen::Clock)
+    {
+        // Repaint when the minute turns, not every second: the digits do not change.
+        if (_needsFullRedraw || localNow.tm_min != _renderedMinute)
+        {
+            _needsFullRedraw  = false;
+            _renderedMinute   = localNow.tm_min;
+            _renderedCallsign = "";
+            displayClock(localNow);
+        }
+        _needsTelemetryUpdate = false;
+        return;
+    }
+
     // The radar shows every aircraft at once, so new data moves blips all over
     // the scope — there is no two-line telemetry repaint to make, and both
     // triggers mean the same thing: draw it again.  It also draws when there is
@@ -1120,6 +1172,170 @@ void NeoMatrixDisplay::displayLoadingScreen()
                                           g_config.text_color_g,
                                           g_config.text_color_b);
     drawTextLine(x, y, loadingText, textColor, 1);
+}
+
+// Colour of the flight category, as aviation charts draw it.
+static void categoryColor(Metar::Category c, uint8_t &r, uint8_t &g, uint8_t &b)
+{
+    switch (c)
+    {
+        case Metar::Category::VFR:  r = 0;   g = 255; b = 0;   break;   // green
+        case Metar::Category::MVFR: r = 40;  g = 140; b = 255; break;   // blue — lifted from pure blue, which is too dim at 8 px text
+        case Metar::Category::IFR:  r = 255; g = 0;   b = 0;   break;   // red
+        case Metar::Category::LIFR: r = 255; g = 0;   b = 255; break;   // magenta
+        default:                    r = g = b = 160;           break;
+    }
+}
+
+// Wind has no flight category, so it gets its own green-to-red scale.
+static void windColor(Metar::WindLevel l, uint8_t &r, uint8_t &g, uint8_t &b)
+{
+    switch (l)
+    {
+        case Metar::WindLevel::Low:     r = 0;   g = 255; b = 0; break;   // green
+        case Metar::WindLevel::Caution: r = 255; g = 210; b = 0; break;   // yellow
+        case Metar::WindLevel::High:    r = 255; g = 110; b = 0; break;   // orange
+        case Metar::WindLevel::Severe:  r = 255; g = 0;   b = 0; break;   // red
+        default:                        r = g = b = 255;         break;
+    }
+}
+
+void NeoMatrixDisplay::displayWeather()
+{
+    if (_matrix == nullptr)
+        return;
+
+    const Metar::Observation &w = _weather;
+    const uint16_t text = panelColor(g_config.text_color_r,
+                                     g_config.text_color_g,
+                                     g_config.text_color_b);
+    _matrix->fillScreen(0);
+    if (g_config.display_border)
+        drawOuterBorder(panelColor(255, 255, 255));
+
+    // Header: station on the left, flight category on the right, both size 2.
+    const int16_t left = kInset + 1;
+    drawTextLine(left, kInset, String(w.icao), text, 2);
+    const char *cat = Metar::categoryName(w.category);
+    if (*cat)
+    {
+        uint8_t r, g, b;
+        categoryColor(w.category, r, g, b);
+        const int16_t cw = (int16_t)strlen(cat) * kCharW2;
+        drawTextLine(_matrixWidth - kInset - 1 - cw, kInset, String(cat), panelColor(r, g, b), 2);
+    }
+
+    // Body: one reading per row, skipping any the station did not report so the
+    // rows stay packed rather than leaving holes.
+    static constexpr int kBodyY   = 19;
+    static constexpr int kRowStep = 9;
+    const int maxCols = (_matrixWidth - 2 * kInset) / kCharW1;
+
+    char     lines[5][32];
+    uint16_t colors[5];
+    int      n = 0;
+    char wind[32], vis[32], sky[32], ceiling[32], tp[32];
+    Metar::formatWind(w, wind, sizeof wind);
+    Metar::formatVisibility(w, vis, sizeof vis);
+    Metar::formatSky(w, sky, sizeof sky);
+    Metar::formatCeiling(w, ceiling, sizeof ceiling);
+    Metar::formatTempPressure(w, tp, sizeof tp);
+
+    // Wind, visibility and ceiling are coloured by how much they matter (see MetarFeed.h
+    // for the boundaries): visibility and ceiling in the flight-category colours the
+    // header uses, wind on its own green-to-red scale.  Everything else keeps the
+    // user's text colour.
+    uint8_t r, g, b;
+    auto categoryColour = [&](Metar::Category c) {
+        if (c == Metar::Category::Unknown) return text;
+        categoryColor(c, r, g, b);
+        return panelColor(r, g, b);
+    };
+
+    if (wind[0])
+    {
+        windColor(Metar::windLevel(w), r, g, b);
+        colors[n] = Metar::windLevel(w) == Metar::WindLevel::None ? text : panelColor(r, g, b);
+        snprintf(lines[n++], sizeof lines[0], "%s", wind);
+    }
+    if (vis[0])
+    {
+        // Present weather rides on the visibility row: "Vis 1100m -DZ BR".
+        colors[n] = categoryColour(Metar::visibilityCategory(w));
+        if (w.wx[0]) snprintf(lines[n++], sizeof lines[0], "%s %s", vis, w.wx);
+        else         snprintf(lines[n++], sizeof lines[0], "%s", vis);
+    }
+    else if (w.wx[0])
+    {
+        colors[n] = text;
+        snprintf(lines[n++], sizeof lines[0], "%s", w.wx);
+    }
+    if (sky[0])
+    {
+        colors[n] = text;
+        snprintf(lines[n++], sizeof lines[0], "%s", sky);
+    }
+    if (ceiling[0])
+    {
+        colors[n] = categoryColour(Metar::ceilingCategory(w));
+        snprintf(lines[n++], sizeof lines[0], "%s", ceiling);
+    }
+
+    // Last row: temperature, pressure, and when the observation was made.  The time is
+    // UTC, as a METAR gives it, and turns red when old enough that the weather outside
+    // may no longer be what is shown.
+    char zulu[8] = "";
+    bool stale   = false;
+    if (w.obsTime > 0)
+    {
+        const time_t t = (time_t)w.obsTime;
+        struct tm tmv;
+        if (gmtime_r(&t, &tmv))
+            snprintf(zulu, sizeof zulu, "%02d%02dZ", tmv.tm_hour, tmv.tm_min);
+        const time_t nowT = time(nullptr);
+        // Before NTP has synced the clock reads 1970; that says nothing about staleness.
+        stale = nowT > 1600000000 &&
+                (uint32_t)(nowT - t) > TimingConfiguration::METAR_STALE_SECONDS;
+    }
+
+    for (int i = 0; i < n; ++i)
+        drawTextLine(left, kBodyY + i * kRowStep, truncate(String(lines[i]), maxCols), colors[i], 1);
+
+    const int16_t lastY = kBodyY + n * kRowStep;
+    int16_t       x     = left;
+    if (tp[0])
+    {
+        drawTextLine(x, lastY, String(tp), text, 1);
+        x += ((int16_t)strlen(tp) + 1) * kCharW1;
+    }
+    if (zulu[0] && x + (int16_t)strlen(zulu) * kCharW1 <= _matrixWidth - kInset)
+        drawTextLine(x, lastY, String(zulu), stale ? panelColor(255, 0, 0) : text, 1);
+}
+
+void NeoMatrixDisplay::displayClock(const struct tm &now)
+{
+    if (_matrix == nullptr)
+        return;
+
+    _matrix->fillScreen(0);
+    if (g_config.display_border)
+        drawOuterBorder(panelColor(255, 255, 255));
+
+    char text[8];
+    snprintf(text, sizeof text, "%02d:%02d", now.tm_hour, now.tm_min);
+
+    // Largest size whose five glyphs fit.  The built-in font is 5 px wide plus 1 px
+    // of spacing at size 1, and the last glyph's spacing is blank, so the visible
+    // width is 5 * 6 * size - size.
+    uint8_t size = 4;
+    while (size > 1 && (5 * 6 * size - size > _matrixWidth - 2 * kInset ||
+                        8 * size > _matrixHeight - 2 * kInset))
+        --size;
+    const int16_t w = 5 * 6 * size - size;
+    const int16_t h = 8 * size;
+    drawTextLine((_matrixWidth - w) / 2, (_matrixHeight - h) / 2, String(text),
+                 panelColor(g_config.text_color_r, g_config.text_color_g, g_config.text_color_b),
+                 size);
 }
 
 void NeoMatrixDisplay::displayMessage(const String &message)

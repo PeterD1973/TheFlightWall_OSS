@@ -7,7 +7,7 @@ When no WiFi credentials exist (neither compile-time nor NVS-saved) the device
 broadcasts a "FlightWall-Setup" AP.  Any connected client is redirected to a
 setup page where the user can:
   • Pick a nearby network and enter its password.
-  • Enter latitude, longitude, search radius, and UTC offset.
+  • Enter latitude, longitude, search radius, and time zone.
 
 On save the credentials and basic location config are persisted to NVS and the
 device restarts into normal station mode.

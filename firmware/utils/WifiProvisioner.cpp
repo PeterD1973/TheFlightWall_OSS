@@ -4,6 +4,7 @@ See WifiProvisioner.h for full usage notes.
 */
 #include "utils/WifiProvisioner.h"
 #include "config/RuntimeConfig.h"
+#include "utils/LocalTime.h"
 #include "utils/TelnetLogger.h"
 #include <Preferences.h>
 #include <vector>
@@ -200,7 +201,7 @@ String WifiProvisioner::buildPage(const String &apName,
     // would let the user submit a meaningless location without noticing.
     const bool haveLocation = !(g_config.center_lat  == 0.0 &&
                                 g_config.center_lon == 0.0);
-    char latBuf[24] = "", lonBuf[24] = "", radBuf[24], utcBuf[24];
+    char latBuf[24] = "", lonBuf[24] = "", radBuf[24];
     if (haveLocation)
     {
         snprintf(latBuf, sizeof(latBuf), "%.6g", g_config.center_lat);
@@ -209,7 +210,23 @@ String WifiProvisioner::buildPage(const String &apName,
     // Rounded to match the field's own step="1" — a fractional value would
     // be pre-filled and then rejected by the browser on submit.
     snprintf(radBuf, sizeof(radBuf), "%ld", lround(g_config.radius_km));
-    snprintf(utcBuf, sizeof(utcBuf), "%g", g_config.utc_offset_minutes / 60.0);
+
+    // Time zone choices: the same table as the web UI.  A zone typed there that is not
+    // in the table is kept as an extra, selected option so saving this form cannot lose it.
+    String tzOptions;
+    {
+        bool matched = false;
+        for (size_t i = 0; i < LocalTime::kPresetCount; ++i)
+        {
+            const bool sel = strcmp(LocalTime::kPresets[i].tz, g_config.timezone) == 0;
+            matched = matched || sel;
+            tzOptions += String("<option value=\"") + htmlAttr(LocalTime::kPresets[i].tz) + "\"" +
+                         (sel ? " selected" : "") + ">" + htmlAttr(LocalTime::kPresets[i].label) + "</option>";
+        }
+        if (!matched && g_config.timezone[0])
+            tzOptions += String("<option value=\"") + htmlAttr(g_config.timezone) +
+                         "\" selected>" + htmlAttr(g_config.timezone) + "</option>";
+    }
 
     return String(
         "<!DOCTYPE html><html><head>"
@@ -266,9 +283,8 @@ String WifiProvisioner::buildPage(const String &apName,
         "<div class=\"f\"><label>Search radius (km)</label>"
         "<input name=\"radius\" type=\"number\" step=\"1\" min=\"1\""
                " value=\"" + String(radBuf) + "\"></div>"
-        "<div class=\"f\"><label>UTC offset (hours, e.g. -5 or 5.5)</label>"
-        "<input name=\"utc\" type=\"number\" step=\"0.25\" min=\"-12\" max=\"14\""
-               " value=\"" + String(utcBuf) + "\"></div>"
+        "<div class=\"f\"><label>Time zone</label>"
+        "<select name=\"tz\">" + tzOptions + "</select></div>"
         "<button type=\"submit\">Save &amp; Connect &#8594;</button>"
         "</form>"
         "<p class=\"hint\">AP: " + apName + " &bull; 192.168.4.1</p>"
@@ -444,7 +460,7 @@ bool WifiProvisioner::run(const String &apName, unsigned long timeoutMs)
             String latStr   = formField(body, "lat");
             String lonStr   = formField(body, "lon");
             String radStr   = formField(body, "radius");
-            String utcStr   = formField(body, "utc");
+            String tzStr    = formField(body, "tz");
 
             // A blank password means "keep the saved one", but only for the
             // network that password belongs to — picking a different SSID and
@@ -472,9 +488,19 @@ bool WifiProvisioner::run(const String &apName, unsigned long timeoutMs)
             if (lonStr.length()) g_config.center_lon = lonStr.toDouble();
             if (radStr.length() && radStr.toFloat() > 0)
                 g_config.radius_km = radStr.toDouble();
-            if (utcStr.length())
-                g_config.utc_offset_minutes =
-                    (int32_t)roundf(utcStr.toFloat() * 60.0f);
+            // Only a zone from the table (or the one already saved) is accepted.
+            if (tzStr.length())
+            {
+                bool known = (tzStr == g_config.timezone);
+                for (size_t i = 0; !known && i < LocalTime::kPresetCount; ++i)
+                    known = (tzStr == LocalTime::kPresets[i].tz);
+                if (known && tzStr.length() < sizeof(g_config.timezone))
+                {
+                    strncpy(g_config.timezone, tzStr.c_str(), sizeof(g_config.timezone) - 1);
+                    g_config.timezone[sizeof(g_config.timezone) - 1] = '\0';
+                    applyTimezone();
+                }
+            }
             saveConfig();
 
             Log.printf("WifiProvisioner: credentials saved (SSID: \"%s\") — restarting\n",

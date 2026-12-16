@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <vector>
 #include "interfaces/BaseDisplay.h"
+#include "utils/MetarFeed.h"
 #include <ESP32-HUB75-MatrixPanel-I2S-DMA.h>
 
 class NeoMatrixDisplay : public BaseDisplay
@@ -24,6 +25,16 @@ public:
 
     // Returned by currentFlightIndex() when nothing is being described.
     static constexpr size_t kNoFlight = (size_t)-1;
+
+    // Hand over the latest METAR.  It is drawn, in place of the "..." screen, whenever
+    // no flight is visible in the current view (see noFlightsVisible()); an invalid
+    // observation turns the weather screen off again.
+    void setWeather(const Metar::Observation &obs)
+    {
+        _weather = obs;
+        _hasWeather = obs.valid;
+        ++_weatherVersion;
+    }
 
     // Index, into the list last passed to displayFlights(), of the flight the
     // card or radar detail column is describing — or kNoFlight when the filter
@@ -53,6 +64,18 @@ private:
     // Callsign of the flight whose card is currently on screen.
     // Used to detect when the flight at _currentFlightIndex changes identity.
     String        _renderedCallsign;
+
+    // Weather screen state.  `_weatherVersion` moves on every setWeather(), so the
+    // screen is repainted when there is something new to say and not once a second.
+    Metar::Observation _weather;
+    bool     _hasWeather             = false;
+    // Which "nothing to show" screen is on the panel, so a change of screen — or of
+    // the minute, for the clock — is what triggers a repaint.
+    enum class IdleScreen : uint8_t { None, Weather, Clock };
+    IdleScreen _idleScreen           = IdleScreen::None;
+    int      _renderedMinute         = -1;
+    uint32_t _weatherVersion         = 0;
+    uint32_t _renderedWeatherVersion = 0;
 
     uint8_t _lastBrightness = 0;
     bool    _lastFlip       = false;
@@ -107,4 +130,9 @@ private:
     void drawRadarLeader(int16_t x, int16_t y, float headingDeg, uint16_t color);
     void drawRadarInfo(const FlightInfo *selected, uint16_t color);
     void displayLoadingScreen();
+    // METAR for the nearest airport: identifier and flight category large, then
+    // wind, visibility, cloud, ceiling, temperature and pressure.
+    void displayWeather();
+    // Local time, HH:MM, centred in the largest digits that fit.
+    void displayClock(const struct tm &now);
 };
