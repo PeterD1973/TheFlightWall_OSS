@@ -84,6 +84,7 @@ AIRLINE_LIST = [
     ("EIN", "EI", "Aer Lingus"),
     ("TLA", "EI", "Aer Lingus Teoranta"),
     ("EAG", "EI", "Emerald Airlines (UK)"),
+    ("EAI", "EI", "Emerald Airlines (Ireland)"),
     ("EJU", "EC", "easyJet Europe"),
     ("EWE", "E2", "Eurowings Europe"),
     ("EWG", "EW", "Eurowings"),
