@@ -12,14 +12,10 @@ Output: Populates FlightInfo on success and returns true.
 #include "config/TimingConfiguration.h"
 #include "utils/TelnetLogger.h"
 
-// Returns the active AeroAPI key: NVS runtime value (g_config) takes precedence
-// over the compile-time constant so the web UI can update it without reflashing.
-static const char *aeroKey()
-{
-    return (strlen(g_config.aeroapi_key) > 0)
-        ? g_config.aeroapi_key
-        : APIConfiguration::AEROAPI_KEY;
-}
+// The active AeroAPI key.  g_config starts from the APIConfiguration.h constant and a value saved
+// from the web page replaces it, so g_config alone is the answer: a key removed on the page
+// stays removed instead of falling back to the header.
+static const char *aeroKey() { return g_config.aeroapi_key; }
 
 static String safeGetString(JsonVariant v, const char *key)
 {

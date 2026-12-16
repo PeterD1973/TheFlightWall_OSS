@@ -95,6 +95,8 @@ Each airline flight is looked up once and the answer cached (30 minutes by defau
 3. **FlightAware AeroAPI** — only when neither has a route, and only if a key is set.
 4. **OpenSky flights endpoint** — only if OpenSky credentials are set.
 
+Keys and credentials (OpenSky, AeroAPI, adsb.lol) start from `config/APIConfiguration.h` and can be changed on the config page. A saved value replaces the header's, and a saved key shows as dots: leave it alone to keep it, or empty the box and save to remove it. A removed key stays removed; it does not fall back to the header.
+
 Ticking *Prioritise OpenSky for route lookup* in the web UI (it takes effect after a restart) reverses the order (OpenSky → AeroAPI → adsbdb/hexdb). What reaches the display is unchanged by the choice of source: the same fields, in the same formats and units, with the flight shown by its callsign as before.
 
 If the position feed already supplied an aircraft's registration **and** type (tar1090 and adsb.lol usually do), the aircraft lookup is skipped for that flight and the feed's values are used; if it supplied only one, the lookup still runs for the other. The airframe's registered operator is then not fetched, so the airline comes from the route lookup or the callsign prefix instead. Each lookup logs which source supplied the route and the aircraft (`[route:adsbdb aircraft:hexdb]`, or `aircraft:feed`), and when hexdb was used, the running fallback counts since boot, so you can see the real rate on your own wall. A source that fails three times in a row is paused for a minute; an "unknown flight" answer (HTTP 404) is not a failure and does not count towards that.

@@ -14,19 +14,11 @@ Outputs: Populates outStateVectors with filtered results (distance_km, bearing_d
 #include "utils/TelnetLogger.h"
 #include "utils/DnsHealth.h"
 
-// Runtime credential helpers — NVS values override compile-time constants.
-static const char *oskyId()
-{
-    return (strlen(g_config.opensky_client_id) > 0)
-        ? g_config.opensky_client_id
-        : APIConfiguration::OPENSKY_CLIENT_ID;
-}
-static const char *oskySec()
-{
-    return (strlen(g_config.opensky_client_secret) > 0)
-        ? g_config.opensky_client_secret
-        : APIConfiguration::OPENSKY_CLIENT_SECRET;
-}
+// Runtime credentials.  g_config starts from the APIConfiguration.h constants and a value saved
+// from the web page replaces it, so g_config alone is the answer.  (Falling back to the header
+// when the saved value is empty meant a credential removed on the page came back.)
+static const char *oskyId()  { return g_config.opensky_client_id; }
+static const char *oskySec() { return g_config.opensky_client_secret; }
 
 bool OpenSkyFetcher::hasCredentials() const
 {
