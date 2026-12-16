@@ -1,7 +1,8 @@
 #pragma once
 /*
-Purpose: Keyless position source backed by adsb.lol, a community ADS-B aggregator
-with an open API (ODbL-licensed data, no account, no key).
+Purpose: Position source backed by adsb.lol, a community ADS-B aggregator with an
+open API (ODbL-licensed data).  It works without an account or key (500 requests/day
+per IP); an optional key, sent as the x-api-key header, raises that limit.
 
 One call returns position AND registration AND ICAO type for everything in range, so
 besides replacing the state-vector feed it hands the enrichment step the airframe
@@ -42,4 +43,5 @@ public:
 private:
     HttpJson      &_http;
     CircuitBreaker _breaker{"AdsbLolFetcher"};
+    String         _rejectedKey;     // last key adsb.lol answered 401/403 to
 };

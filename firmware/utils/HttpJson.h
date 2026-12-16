@@ -49,6 +49,11 @@ struct HttpJsonOptions
     // (adsb.lol) ask for an identifiable one with contact details.
     const char *userAgent        = nullptr;
 
+    // Sent as the x-api-key header when non-null and non-empty (adsb.lol: a key raises
+    // the daily request limit; without one the request goes out anonymously).  The
+    // caller passes a key cleaned by sanitizeApiKey().  Never logged.
+    const char *apiKey           = nullptr;
+
     // Time allowed for the TLS handshake, in seconds; 0 keeps the default
     // (TimingConfiguration::TLS_HANDSHAKE_TIMEOUT_SECONDS).  A server that accepts the
     // TCP connection and then never answers the hello costs this whole timeout, so a

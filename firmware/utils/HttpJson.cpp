@@ -147,6 +147,8 @@ HttpJsonResult HttpJson::attempt(const String &url, JsonDocument &doc,
     // go out as "ESP32HTTPClient" with no error and nothing to check.
     if (opts.userAgent)
         http.setUserAgent(opts.userAgent);
+    if (opts.apiKey && opts.apiKey[0])
+        http.addHeader("x-api-key", opts.apiKey);
 
     const int code = http.GET();
     _lastStatus = code;

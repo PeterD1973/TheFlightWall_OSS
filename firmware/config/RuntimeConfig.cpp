@@ -6,6 +6,7 @@ Compile-time defaults come from UserConfiguration.h and TimingConfiguration.h.
 #include "config/UserConfiguration.h"
 #include "config/TimingConfiguration.h"
 #include "config/APIConfiguration.h"
+#include "utils/ApiKey.h"
 #include "utils/LocalTime.h"
 #include <Preferences.h>
 
@@ -58,6 +59,7 @@ static void applyDefaults(RuntimeConfig &c)
     c.opensky_client_secret[sizeof(c.opensky_client_secret) - 1] = '\0';
     strncpy(c.aeroapi_key,           APIConfiguration::AEROAPI_KEY,           sizeof(c.aeroapi_key)           - 1);
     c.aeroapi_key[sizeof(c.aeroapi_key) - 1] = '\0';
+    sanitizeApiKey(APIConfiguration::ADSBLOL_API_KEY, c.adsblol_key, sizeof(c.adsblol_key));
 
     c.opensky_priority               = false;
     c.position_source                = POSITION_SOURCE_ADSBLOL;
@@ -162,6 +164,10 @@ void loadConfig()
         strncpy(g_config.aeroapi_key, v.c_str(), sizeof(g_config.aeroapi_key) - 1);
         g_config.aeroapi_key[sizeof(g_config.aeroapi_key) - 1] = '\0';
     }
+    {
+        String v = p.getString("adsbl_key", String(g_config.adsblol_key));
+        sanitizeApiKey(v.c_str(), g_config.adsblol_key, sizeof(g_config.adsblol_key));
+    }
 
     p.end();
 }
@@ -217,6 +223,7 @@ void saveConfig()
     p.putString("osky_id",  g_config.opensky_client_id);
     p.putString("osky_sec", g_config.opensky_client_secret);
     p.putString("aero_key", g_config.aeroapi_key);
+    p.putString("adsbl_key", g_config.adsblol_key);
 
     p.end();
 }

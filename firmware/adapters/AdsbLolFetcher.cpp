@@ -4,6 +4,7 @@ StateVectors.  See AdsbLolFetcher.h for the design, and for the credit to the pr
 this was derived from.
 
 GET https://api.adsb.lol/v2/lat/{lat}/lon/{lon}/dist/{nm}
+Header x-api-key: <key> when g_config.adsblol_key is set (RuntimeConfig); otherwise none.
 Row (every field optional in practice): hex, flight, r (registration), t (ICAO type),
 lat, lon, alt_baro (feet, or the string "ground"), alt_geom, gs (knots), track,
 baro_rate / geom_rate (ft/min), seen_pos (seconds), and ~40 more that are discarded.
@@ -57,8 +58,25 @@ bool AdsbLolFetcher::fetchStateVectors(double centerLat,
     opts.handshakeTimeoutS = TimingConfiguration::ADSBLOL_HANDSHAKE_TIMEOUT_SECONDS;
     opts.connectRetries   = TimingConfiguration::ADSBLOL_CONNECT_RETRIES;
     opts.userAgent        = kUserAgent;
+    // An optional key lifts the anonymous 500 requests/day per IP limit.  Blank means
+    // no header at all: the request goes out anonymously.
+    // A key the server has refused (401) is not sent again, so a typo costs one retry
+    // rather than the whole feed; entering a different key tries again.
+    const bool useKey = g_config.adsblol_key[0] && _rejectedKey != g_config.adsblol_key;
+    if (useKey)
+        opts.apiKey = g_config.adsblol_key;
 
-    const HttpJsonResult r = _http.getJson(url, doc, &filter, &_breaker, opts);
+    HttpJsonResult r = _http.getJson(url, doc, &filter, &_breaker, opts);
+    if (r != HttpJsonResult::Ok && useKey &&
+        (_http.lastStatus() == 401 || _http.lastStatus() == 403))
+    {
+        Log.println("AdsbLolFetcher: adsb.lol rejected the API key — sending requests "
+                    "anonymously until it is changed");
+        _rejectedKey = g_config.adsblol_key;
+        opts.apiKey = nullptr;
+        doc.clear();
+        r = _http.getJson(url, doc, &filter, &_breaker, opts);
+    }
     if (r != HttpJsonResult::Ok)
         return false;
 
