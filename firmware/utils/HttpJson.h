@@ -79,6 +79,12 @@ public:
     // transport failure, or -1 when the request was skipped.
     int lastStatus() const { return _lastStatus; }
 
+    // True when the last request failed because the host name would not resolve (or a
+    // recent failure made the lookup be skipped), so that it, or its retry, was never
+    // sent.  A request that never got going on its first try does not touch the
+    // breaker: a dead resolver says nothing about the host.  See utils/DnsHealth.h.
+    bool lastFailureWasDns() const { return _lastDnsFailed; }
+
     // Drop the connection and free its TLS buffers.
     void close() { _secure.stop(); }
 
@@ -86,7 +92,10 @@ private:
     WiFiClientSecure _secure;
     bool             _secureInit = false;
     int              _lastStatus = -1;
+    bool             _lastDnsFailed = false;
     String           _lastHost;       // host of the previous request, for stale-socket detection
+
+    static bool    resolveHost(const String &host);
 
     HttpJsonResult attempt(const String &url, JsonDocument &doc,
                            const JsonDocument *filter, const HttpJsonOptions &opts);

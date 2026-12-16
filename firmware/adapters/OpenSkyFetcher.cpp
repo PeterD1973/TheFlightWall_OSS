@@ -12,6 +12,7 @@ Outputs: Populates outStateVectors with filtered results (distance_km, bearing_d
 #include "config/RuntimeConfig.h"
 #include "config/TimingConfiguration.h"
 #include "utils/TelnetLogger.h"
+#include "utils/DnsHealth.h"
 
 // Runtime credential helpers — NVS values override compile-time constants.
 static const char *oskyId()
@@ -171,6 +172,15 @@ bool OpenSkyFetcher::fetchStateVectors(double centerLat,
                                        double radiusKm,
                                        std::vector<StateVector> &outStateVectors)
 {
+    // This fetcher uses HTTPClient directly, so check the resolver here: a dead one
+    // otherwise costs the 7 s lookup timeout on the token request and again on the
+    // states request.  Both hosts sit under the same domain and use the same resolver.
+    if (!DnsHealth::resolve("opensky-network.org"))
+    {
+        Log.println("OpenSkyFetcher: DNS unavailable — skipping this fetch");
+        return false;
+    }
+
     // Ensure OAuth token if configured
     if (!ensureAccessToken(false))
     {

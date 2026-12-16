@@ -5,6 +5,7 @@ the notes in HttpJson.h.
 */
 #include "utils/HttpJson.h"
 #include "utils/TelnetLogger.h"
+#include "utils/DnsHealth.h"
 #include "lwip/dns.h"
 
 String HttpJson::hostOf(const String &url)
@@ -13,6 +14,12 @@ String HttpJson::hostOf(const String &url)
     start = (start < 0) ? 0 : start + 3;
     int end = url.indexOf('/', start);
     return (end < 0) ? url.substring(start) : url.substring(start, end);
+}
+
+bool HttpJson::resolveHost(const String &host)
+{
+    const int colon = host.indexOf(':');     // hostOf() keeps a ":port" suffix
+    return DnsHealth::resolve((colon < 0 ? host : host.substring(0, colon)).c_str());
 }
 
 HttpJsonResult HttpJson::getJson(const String          &url,
@@ -42,12 +49,32 @@ HttpJsonResult HttpJson::getJson(const String          &url,
     const String host   = hostOf(url);
     const bool   reused = _secure.connected() && host == _lastHost;
     _lastHost = host;
+    _lastDnsFailed = false;
+
+    // Resolve first, unless a live socket makes it unnecessary.  HTTPClient reports a
+    // failed lookup as an ordinary "connect failed", which the retry below would then
+    // repeat at 7 s a time; resolving here tells the two apart and fails fast.  A DNS
+    // failure says nothing about the host's health, so it bypasses the breaker.
+    if (!reused && !resolveHost(host))
+    {
+        _secure.stop();
+        _lastStatus    = -1;
+        _lastDnsFailed = true;
+        Log.printf("HttpJson: DNS unavailable for %s — skipping %s\n", host.c_str(), url.c_str());
+        return HttpJsonResult::Failed;
+    }
 
     HttpJsonResult result = attempt(url, doc, filter, opts);
     if (result == HttpJsonResult::Failed && _lastStatus < 0 && reused)
     {
         _secure.stop();
-        result = attempt(url, doc, filter, opts);
+        if (resolveHost(host))
+            result = attempt(url, doc, filter, opts);
+        else
+        {
+            _lastStatus    = -1;
+            _lastDnsFailed = true;
+        }
     }
     else
     {
@@ -64,6 +91,12 @@ HttpJsonResult HttpJson::getJson(const String          &url,
                        host.c_str(), (unsigned)(i + 1), (unsigned)opts.connectRetries);
             _secure.stop();
             dns_clear_cache();
+            if (!resolveHost(host))      // the resolver itself has gone: no point connecting
+            {
+                _lastStatus    = -1;
+                _lastDnsFailed = true;
+                break;
+            }
             result = attempt(url, doc, filter, opts);
         }
     }

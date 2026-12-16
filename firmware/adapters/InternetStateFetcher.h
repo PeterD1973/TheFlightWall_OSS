@@ -17,6 +17,7 @@ adsb.lol rather than showing nothing.
 #include "config/RuntimeConfig.h"
 #include "utils/PositionSource.h"
 #include "utils/TelnetLogger.h"
+#include "utils/DnsHealth.h"
 
 class InternetStateFetcher : public BaseStateVectorFetcher
 {
@@ -50,6 +51,15 @@ public:
         // The other source is only worth trying if it can work at all.
         if (!otherUsable)
             return false;
+
+        // Both sources sit behind the same resolver.  If the lookup is what failed,
+        // the other one would fail the same way, so skip it: it saves a frozen loop.
+        if (DnsHealth::lookupsFailing())
+        {
+            Log.printf("InternetStateFetcher: %s failed and DNS is down — not trying %s\n",
+                       name(chosen), name(other));
+            return false;
+        }
 
         Log.printf("InternetStateFetcher: %s failed — trying %s\n", name(chosen), name(other));
         out.clear();    // discard any partial results
