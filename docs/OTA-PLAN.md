@@ -1,0 +1,477 @@
+# OTA update strategy — outline plan
+
+Status: **draft for discussion, nothing built.** Written 2026-12-17.
+
+Goal: the wall updates its own firmware and its LittleFS data files (lookup
+tables, airline logos) from files on a plain HTTP(S) web host, polling on an
+interval, trusting only an ECDSA signature — not the network, not the host.
+Clients report what happened.
+
+## 1. What we already have
+
+| Item | State | Consequence |
+|---|---|---|
+| Partition table | Already dual-slot: `app0`/`app1` 1.5 MB each, `otadata` present | No repartition for firmware OTA |
+| Firmware size | 1,249,136 B in a 1,507,328 B slot | ~258 KB headroom; watch it |
+| Rollback | `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y` in our arduino-esp32 2.0.17 sdkconfig; weak `verifyRollbackLater()` hook present | The reference repo's rollback approach works unchanged |
+| LittleFS | 1 MB, **61,440 B (60 KB) free**, measured via `/api/status` on 2026-12-17 (TODO #10) | Biggest constraint on data-file updates, see §5 |
+| Versioning | None. No `FW_VERSION`, no build stamp, no status endpoint | Must be built first |
+| TLS | Every fetcher already uses `setInsecure()` | Consistent with "signature is the trust, transport is a courier" |
+| `owners.bin` | Generated per user, licence forbids redistribution | **Never hosted, never in the manifest** |
+
+Changing `partitions.csv` can never be done over the air.
+
+## 2. The reference repo (chaim354/TheFlightWall_OSS)
+
+Evaluated: `FirmwareUpdater`, `AssetUpdater`, `ControlClient`, `ProvingWindow.h`,
+`CheckInCadence.h`, `sign_firmware.sh`, `server/src/{assets,control}.ts`, and the
+two design specs.
+
+**Port (the on-device pattern is good and was proven on their hardware):**
+
+- ECDSA P-256 over SHA-256, public key compiled in, `mbedtls_pk_verify`; private
+  key kept off the repo. Signed by `openssl dgst -sha256 -sign`.
+- Stream into the inactive OTA slot, verify, and only then `Update.end()`.
+  Nothing becomes bootable before it verifies.
+- `http.writeToStream()` into a hashing `Stream` sink. A hand-rolled read of a
+  chunked response ingests the chunk framing (their "Wrong Magic Byte" bug). Do
+  not read `getStreamPtr()` by hand.
+- Rollback with probation: override `verifyRollbackLater()` to return true;
+  mark valid only after real proof (WiFi up **and** a fetch or report
+  succeeded); restart on a deadline if unproven, because the bootloader only
+  reverts on a reboot (`ProvingWindow.h`: 2 min in setup mode, 15 min online).
+- Temp file + hash + rename for LittleFS files, so a truncated download cannot
+  replace a working file.
+- Build-target gate in the manifest, failing closed.
+- Version stamped by the build, read from a file beside the binary, never
+  re-derived at signing time (they looped forever on that once).
+- Status fields worth reporting: `fwVersion`, `resetReason`, `otaError`.
+
+**Do not port:**
+
+- The server. It is a Node/Docker/Kamal app behind Cloudflare on a VPS, with
+  tiered passwords, a command queue and flight proxying. We have a static file
+  host. Nothing about OTA needs that; only *status reporting* needs any server
+  code, and a few lines will do (§6).
+- Remote command queue (`restart`, `updatefw`, remote settings). Polling for
+  updates replaces `updatefw`. Skip it; revisit if wanted.
+- Their signing scope. They sign only the firmware; the UI/asset hash comes
+  from an unsigned manifest, which proves integrity but not authenticity. Ours
+  signs the manifest so every asset is covered (§3).
+
+**Gaps in the reference that we should close:**
+
+1. No downgrade/replay protection. An attacker (or a stale cache) can replay an
+   old validly-signed image. Add a monotonic `seq` in the signed manifest, with
+   the highest accepted value kept in NVS.
+2. Single signing key, so rotation needs a cable. Compile in a primary and a
+   backup public key; keep the backup private key offline.
+3. Version is a git hash compared for inequality, so it cannot say "newer".
+   Use an integer build number.
+4. No asset/firmware compatibility rule (§4).
+
+## 3. Trust model and file layout on the web host
+
+One trust root: **a signed manifest**. Everything else is checked by SHA-256
+from that manifest.
+
+```
+https://<site>/flightwall/
+  manifest.json       signed payload (small: ~8 entries)
+  manifest.sig        base64 DER ECDSA over the exact bytes of manifest.json
+  fw/esp32dev-<build>.bin
+  data/aircraft-<ver>.bin  airlines-<ver>.bin  airports-<ver>.bin  iata-<ver>.bin
+  data/logos.idx      listing of every logo + hash (itself hashed in the manifest)
+  data/logos/<ICAO>.bin
+```
+
+Versioned file names make files immutable, so caches and half-uploaded files
+cannot be confused (upload the files first, the manifest last: the manifest is
+the commit).
+
+Sketch of `manifest.json`:
+
+```json
+{
+  "seq": 42, "issued": "2026-12-17T10:00:00Z", "channel": "stable",
+  "firmware": { "esp32dev": { "build": 118, "version": "1.4.0",
+                  "min_prev_build": 100, "file": "fw/esp32dev-118.bin",
+                  "size": 1249136, "sha256": "…" } },
+  "assets": {
+    "airports.bin": { "ver": 3, "fmt": 2, "min_fw": 110, "size": 112316, "sha256": "…", "file": "data/airports-3.bin" },
+    "iata.bin":     { "ver": 2, "fmt": 2, "min_fw": 105, "size": 71911,  "sha256": "…", "file": "data/iata-2.bin" },
+    "logos.idx":    { "ver": 17, "size": 4300, "sha256": "…", "file": "data/logos.idx" }
+  }
+}
+```
+
+Device order of checks: verify signature over the raw bytes **before parsing**,
+then `seq >= stored seq`, then `target`, then per-item rules.
+
+Transport: HTTPS with `setInsecure()` like every other fetcher (shared hosts
+usually force HTTPS and redirect from HTTP; the signature makes the transport
+irrelevant to safety). Plain HTTP would also be safe and saves ~40 KB of TLS
+heap; keep it as a config option.
+
+Signing tool: `tools/ota_publish.py` (or shell): builds the manifest from the
+files, hashes them, signs, self-verifies with the public key, refuses a dirty
+git tree, and writes a ready-to-upload folder. Private key lives in the macOS
+Keychain or an offline file with mode 600 (the reference keeps theirs in
+1Password; use whatever you already trust), never in the repo, and with an
+offline backup, since losing it means a cable for every device.
+
+## 4. Versioning
+
+- **Firmware:** integer `build` (proposal: `git rev-list --count HEAD`) plus a
+  human `version` string and git hash, stamped by a `pre:` PlatformIO script
+  into a generated `FwVersion.h` (`FW_BUILD`/`FW_VERSION`/`FW_DIRTY`/`FW_TARGET`)
+  and written to `fw_version.json` beside the binary (built 2026-12-17:
+  `tools/inject_version.py`). Update when manifest `build` > running build **and** `min_prev_build`
+  <= running build (lets us force a stepping-stone release when a jump is unsafe).
+- **Data files:** each has `ver` (integer, bumped by the publisher), `sha256`,
+  and `fmt` (binary format version). The device records the installed
+  `ver`+`sha256` per file in NVS. Update when `ver` is higher, **or** the local
+  file is missing/size-wrong/hash-wrong (self-repair, which also covers a
+  half-written file after a power cut).
+- **Compatibility:** table formats already differ between firmware generations
+  (`airports.bin` v2, `iata.bin` v2). The firmware declares the `fmt` it can
+  read; an asset is installed only if `fmt` matches and running build >=
+  `min_fw`. If firmware and data both change, firmware goes first, reboots,
+  and data follows on the next poll.
+- **Channels:** `stable` only at first; `beta` is a different manifest URL, not
+  new logic.
+
+## 5. On-device update flow
+
+New module `core/OtaUpdater` (+ pure helpers in `utils/` for the version/
+schedule decisions so `pio test -e native` covers them).
+
+Polling:
+
+- First check ~10 min after boot **and only after the image is proven**, then
+  every N hours (config: default 12 h, range 1–168 h) with ±10 % jitter.
+- `GET manifest.json` with `If-None-Match`/`If-Modified-Since`; a 304 costs a
+  few hundred bytes.
+- Config page: auto-update on/off, manifest URL, interval, install window
+  (default: apply firmware only at night / when no flights are showing), a
+  "Check now" button, and last-check/last-result display.
+- Failure backoff using the existing `SourceBackoff`/`CircuitBreaker` helpers.
+
+Firmware install: reference flow, plus `seq` persisted only after a successful
+verify. Probation windows kept from the reference.
+
+Data install, and **the space problem**:
+
+| File | Size | Temp-file + rename fits in 45 KB? |
+|---|---|---|
+| aircraft.bin | 27 KB | yes |
+| airlines.bin | 4 KB | yes |
+| airports.bin | 112 KB | **no** |
+| iata.bin | 72 KB | **no** |
+| each logo | 2 KB | yes (but costs a 4 KB block) |
+
+Options for the two big tables, in order of preference:
+(a) land TODO #10 (pack logos) first, freeing ~340 KB, then temp+rename works
+for everything; (b) fall back to *verify-pass, then replace*: download once to
+hash only, then delete and rewrite, re-hash after. A power cut leaves the table
+missing, which the stores already treat as "disabled", and the next poll repairs
+it. Do not stage in the other OTA slot: it holds the rollback image.
+
+Logos: keep individual files so single logos can be swapped. `logos.idx` (ICAO
++ short hash + ver, ~25 B per logo) is hashed by the manifest; the device diffs
+it against local files and fetches only changed ones by name. This keeps the
+manifest tiny and conflicts with TODO #10's packing, see open question 3.
+
+Every install path ends the same way: write temp, verify SHA-256 against the
+signed manifest, validate structure (header/size checks like the stores'
+`initialize()`), atomically rename, record in NVS, reload the store without a
+reboot where the store supports it (else flag a restart for the install window).
+
+## 6. Status reporting
+
+What the reference does: the device POSTs a status JSON with a bearer token to
+its own Node server on every fetch (plus a quiet timer), and the same response
+carries queued commands. The server stores one status blob per device and a web
+page shows it with its age. The idea is right; the server is far more than we
+need, and a static host cannot run it.
+
+What to report (small, no secrets, no WiFi SSID, no location, no API keys):
+random device ID (generated on first boot, not the MAC), firmware build +
+version, installed asset versions, `resetReason`, last OTA outcome + error,
+free heap / `stackLeft`, RSSI, uptime. Events: `update_started`, `installed`
+(sent by the **new** image once proven), `failed(reason)`, `rolled_back` (sent
+by the **old** image after revert, detected via NVS "attempted build" vs
+running build).
+
+Server-side options, depending on what the website can run:
+
+| Option | Needs | Auth | Notes |
+|---|---|---|---|
+| A. Query-string beacon on the manifest GET (`manifest.json?d=…&fw=118&…`) | Static host + access to the access logs | None (spoofable) | Zero server code and zero extra requests, status rides the poll. Only suits "did it update?" checks, parsed from logs. |
+| B. Small PHP/CGI script appending a JSON line (or SQLite) + a read-only status page | PHP/CGI on the host | HMAC of the body with a per-device secret | Best fit if available. ~60 lines. Dead-device detection = stale `last_seen`. |
+| C. Third-party sink (Healthchecks.io, ntfy.sh, a webhook) | Account there | URL is the secret | Healthchecks gives "alert when it stops checking in" for free. Data leaves your site. |
+| D. Cloudflare Worker + KV | Site on Cloudflare | HMAC | Free tier; more moving parts than B. |
+
+**Decided (2026-12-17): the host runs PHP, so option B**, as a small admin app
+that also takes the uploads (§6a). The device treats reporting as best-effort
+(short timeout, never blocks or fails an update).
+
+## 6a. The PHP server app (`server/`)
+
+One small app, three jobs: serve the update files, accept signed releases,
+show device status. It never needs to be trusted with code execution on the
+walls, because devices verify everything themselves.
+
+**The one rule that shapes it: the signing key never touches the server.**
+If the upload page signed manifests, the web host would hold the key to every
+wall, and a hacked site would mean hostile firmware. So signing stays local:
+
+```
+ your Mac                                   web host (PHP)
+ ────────                                   ──────────────
+ pio run  →  tools/ota_publish.py           admin page: "Upload release"
+   builds manifest, hashes files,   ──zip─▶   1. verify signature (public key)
+   signs with the private key,                2. check seq, hashes, sizes, names
+   self-verifies, writes release.zip          3. stage files, then rename the
+                                                 manifest into place LAST
+```
+
+The upload page is therefore a *validating drop box*, not a signer. It refuses
+anything whose signature does not verify against the public key (the same key
+as in the firmware), anything with a `seq` not above the live one, and any file
+whose hash or size differs from the manifest. Consequence worth stating: a
+broken release is fixed forward with a new build, not by "undoing" — devices
+refuse a lower `seq` and a lower `build` by design.
+
+**Layout** (docroot = `server/public/`, data outside it):
+
+```
+server/
+  public/                 served as-is
+    manifest.json, manifest.sig, fw/…, data/…   written by the upload step
+    report.php            device status endpoint (POST, HMAC)
+    admin/index.php       login, devices, releases, upload
+  src/                    Manifest.php, Verify.php, Store.php (SQLite), Auth.php
+  var/                    NOT web-served: flightwall.sqlite, staging/, config.php
+  tests/                  plain PHP test script (runs under `php -S` locally)
+```
+
+**Admin pages** (one password, bcrypt/argon2 via `password_hash`, session
+cookie `Secure; HttpOnly; SameSite=Strict`, CSRF token on every POST, login
+throttling; HTTPS only; optionally Apache basic auth in front as a second lock):
+
+- *Devices* (**multiple walls**, decided 2026-12-17; no email alerts, the page
+  is the alert): sortable list, with stale and out-of-date walls floated to the
+  top and summary counts (N current, N behind, N quiet) above it. Per device:
+  id, editable label and notes, hide/forget button, last seen and its age (flagged stale after
+  2 × the poll interval), firmware build, each asset's version against the live
+  manifest (green current / amber behind), reset reason, last OTA result and
+  error, RSSI, free heap, uptime. Click through for the event history
+  (`installed`, `failed(reason)`, `rolled_back`) and a recent check-in trail.
+- *Releases:* the live manifest, the previous releases, upload form, and which
+  devices have picked up the current one.
+- *Upload:* takes `release.zip` through the browser, **or** publishes whatever
+  is waiting in `var/incoming/` (dropped there by SFTP/FTP or the cPanel File
+  Manager, which sidesteps PHP's upload limits entirely, see §6b). Shows the verification
+  result line by line before publishing, then one "Publish" button.
+
+**Device endpoint `report.php`:** POST JSON, body capped (~2 KB), fields
+type-checked and length-limited, header `X-Sig: HMAC-SHA256(body, report_key)`.
+One shared report key (entered in the wall's config page) and a self-generated
+device id; new ids appear automatically, and the admin can block an id that
+should not be there. If one wall's key ever needs revoking on its own, the
+upgrade is per-device keys issued from the Devices page; not needed to start.
+The manifest's `firmware` becomes a map keyed by `target`, so walls built on
+different boards share one release. This channel is advisory only: a leaked
+key lets someone post junk status, never change what a wall runs. All device
+data is HTML-escaped on output, rows per device are trimmed (keep ~500
+check-ins), and requests are rate-limited per id.
+
+**Storage:** SQLite via PDO (`devices`, `checkins`, `events`, `releases`);
+fall back to JSON files if `pdo_sqlite` is missing.
+
+**WARNING (2026-12-17): the web server is running PHP 5.x for this site, not
+8.5.** The host's `error_log` for `diag.php` said `Unsupported declare
+'strict_types'` and a parse error on a nullable type (`?string`); those messages
+only come from PHP older than 7.0. The 8.5 setting seen in the hosting
+dashboard does not apply to the `daleynet.co.uk` addon domain's `/flightwall/`
+folder. Fix before building: cPanel → Software → **MultiPHP Manager**, tick
+`daleynet.co.uk`, choose PHP 8.x; and look for a stale `AddHandler
+application/x-httpd-php5…` line in `.htaccess` in `public_html/` or `flightwall/`.
+Then confirm with a one-line `hello.php`.
+
+**Root cause found (same day):** the site's `.htaccess` begins with
+`AddHandler application/x-httpd-alt-php56___lsphp .php`, a CloudLinux "alt-php"
+handler pinning the domain to PHP 5.6, which overrides what the dashboard shows.
+The rest of that file (an `ANSIBLE MANAGED BLOCK` and a `DirectoryIndex`) is
+host-managed and must be left alone. Safest fix, because the main site may rely
+on 5.6: leave the parent `.htaccess` as is and put a one-line override in
+`flightwall/.htaccess` only (`AddHandler application/x-httpd-alt-php85___lsphp
+.php`, trying 84/83 if 85 is not a valid handler name on this host). That file is
+host-specific, so it stays out of the repo.
+
+**Host (as reported, not yet verified at the web server):** PHP 8.5 with `pdo_sqlite` and `zip`; a
+directory outside the web root is available for `var/`; the app is served at
+`https://www.daleynet.co.uk/flightwall/` (that is the manifest base URL the
+firmware and `ota_publish.py` will use). PHP 8.5 is current, so the code can use
+modern syntax freely, but it should still be run against the host's own PHP
+(check `phpinfo()` or `php -v` there) since a local PHP may differ.
+
+**Still to confirm on the host:** `openssl` extension (needed to verify
+signatures; almost certainly present, check with `extension_loaded('openssl')`),
+`upload_max_filesize`/`post_max_size` of at least 4 MB (firmware ~1.3 MB,
+zipped), that the web root really is `/flightwall/` with `var/` beside it rather
+than inside it, and that the host does not rewrite or cache `manifest.json` aggressively (ETags on
+static files are fine).
+
+## 6b. Host notes: 123 Reg Deluxe (researched 2026-12-17)
+
+**Confirmed on 123 Reg's plan page:** Deluxe is cPanel hosting with 50 GB NVMe,
+25 × 1 GB MySQL databases, 1 CPU and 1 GB RAM (shared), 25 FTP users, up to 10
+sites, free SSL, daily automated backups, unmetered bandwidth subject to the
+Acceptable Use Policy, and cPanel "resource controls" on CPU, memory and I/O.
+No root-level apps.
+
+**Not confirmed (the help pages would not load for us):** SSH/SFTP, cron,
+how PHP limits are changed, `.htaccess` behaviour, the WAF rules, and what the
+backups cover. 123 Reg's blog says its shared Linux hosting offers SSH, cron,
+`php.ini` customisation and `.htaccess`, but not for which tier. Check in
+cPanel (Advanced → Terminal / Cron Jobs; Software → MultiPHP INI Editor), and
+let `diag.php` report the PHP values.
+
+**Learned from the host's Apache error log (2026-12-17):** the site is an
+*addon domain*, so its web root is `<home>/additional_domains/daleynet.co.uk/public_html/`
+and `/flightwall/` sits inside it; `var/` can go beside `public_html` (inside
+`additional_domains/daleynet.co.uk/`) or in the home directory, both outside
+the web root. The server is Apache (the `autoindex` module, per-thread log
+format), so `.htaccess` is honoured, and directory listing is already off
+(`Options -Indexes`), so `/flightwall/` returns an error until it has an
+`index.php`. PHP errors may go to an `error_log` file in the script's own folder
+rather than into this Apache log.
+
+**`diag.php` results (2026-12-17, after the PHP fix): everything passes.**
+
+| Item | Result |
+|---|---|
+| PHP | 8.5.13 under **LiteSpeed** (`Apache`-compatible, so `.htaccess` works); `.user.ini` is honoured |
+| Extensions | `pdo_sqlite`, `zip`, `openssl`, `hash`, `json` plus `sqlite3`, `mbstring`, `curl`, `fileinfo`, `pdo_mysql` |
+| Signature check | PHP's `openssl_verify` accepts an `openssl`-CLI ECDSA P-256 signature and rejects a tampered message. OpenSSL is 1.1.1w (past its own end of life, but irrelevant to P-256 verification) |
+| Limits | `upload_max_filesize` 30 MB, `post_max_size` 32 MB, `memory_limit` 128 MB, `max_execution_time` 30 s, no `disable_functions`, no `open_basedir` |
+| SQLite | 3.55.0; create/insert/select fine; a competing writer is refused correctly; default `delete` journal (WAL also works, not needed) |
+| Filesystem | `flock` and `rename` work everywhere probed |
+| `var/` location | `/home/…/additional_domains/daleynet.co.uk/flightwall-var`, beside `public_html`, outside the web root, writable |
+
+Consequences: **browser upload of a release zip is comfortably within limits**,
+so the `var/incoming/` + SFTP route (item 1 below) becomes an optional
+convenience, not a necessity; `var/` is settled; no change to the SQLite
+design. The Mac `curl` tests also **passed**: a JSON POST with a
+`FlightWall/118` User-Agent got through the host firewall intact over HTTP/2, a
+4 MB multipart upload was received whole, and a TLS-1.2-only connection returned
+200. Still untested: a real ESP32 (a different TLS fingerprint from curl, so
+the firewall could in principle treat it differently; check in phase 2/5).
+There is no PHP on the dev Mac, so server code can only be exercised on the
+host (or after installing PHP locally).
+The PHP handler override lives in `flightwall/.htaccess` (host-specific, not in
+the repo); `diag.php` and `v.php` must be deleted from the host afterwards.
+
+What this changes in the plan:
+
+1. **Do not depend on PHP's upload limits.** Shared hosts commonly default to
+   2 MB, and a release (~1.3 MB firmware plus tables) can exceed that. Hence the
+   `var/incoming/` path above. Better still, `ota_publish.py --upload` pushes
+   the release over SFTP/FTPS to `incoming/` using a **dedicated cPanel FTP
+   account whose home is only that folder** (least privilege; credentials in
+   the Keychain). Then "Publish" in the admin page verifies and goes live.
+2. **Do not depend on cron.** Pruning old check-ins and events happens
+   opportunistically inside `report.php` (a cheap `DELETE` every Nth report).
+   Staleness is computed when the page loads. This also fits "no email alerts".
+3. **Keep every request cheap.** One shared CPU and I/O limits mean `report.php`
+   does one small SQLite write and returns; manifest and firmware are static
+   files (served by the web server with `ETag`, never through PHP). Walls poll
+   with jitter. The traffic for a handful of walls is trivial, but a throttled
+   PHP process would show up as failed reports, so reports stay best-effort.
+4. **SQLite caveat and MySQL option.** Use `PRAGMA busy_timeout`, keep the
+   default rollback journal (WAL can misbehave on network-backed storage), and
+   keep `var/` outside the web root. All data access goes through one `Store`
+   class on PDO, so switching to the plan's MySQL databases is a contained
+   change if locking or backups ever bite.
+5. **WAF / ModSecurity can reject odd clients.** ESP32 requests should send a
+   real `User-Agent` (`FlightWall/<build>`), `Content-Type: application/json`
+   and a small, plain body. Test `report.php` and the manifest fetch from a real
+   wall early (phase 2/5), not just from curl; a 403 from the host's firewall is
+   indistinguishable from our own 403 unless the log says which.
+6. **Free SSL (AutoSSL) certificates rotate**, which confirms the
+   signature-not-pinning decision: a pinned certificate would break the walls
+   every renewal. Fetch `https://` directly (no redirect-following needed) and
+   check the host does not insist on TLS 1.3 only (mbedtls on the ESP32 speaks 1.2).
+7. **Backups:** daily backups likely cover the home directory, so `var/` (database,
+   releases) should be included, but confirm that cPanel's backup covers files
+   outside `public_html`. The signing key's backup is separate and stays off the
+   host. Releases are reproducible from the Mac, so losing the host's copy costs
+   an upload, not data.
+8. **Admin lock:** cPanel **Directory Privacy** gives HTTP basic auth on
+   `/flightwall/admin/` in two clicks. Use it as the outer lock in front of the
+   app's own login.
+9. **Every entry script starts with a PHP-5-safe guard.** The 2026-12-17 mix-up
+   showed that a too-old PHP fails as a bare HTTP 500 with no explanation,
+   because modern syntax is a parse error for the whole file. So `index.php`,
+   `report.php` and the admin entry points are tiny files using only old syntax:
+   check `PHP_VERSION_ID >= 80100`, print a clear message if not, and only then
+   `require` the real code. (`report.php` returning a readable error also shows
+   up in the wall's status log.)
+   **PHP version is a dashboard setting** (hosting dashboard → Server → PHP
+   version). The app states its minimum (8.1) and `diag.php` shows the running
+   version, so an upgrade or downgrade by the host does not silently break it.
+10. **AUP:** serving our own firmware and data files to our own walls is well
+    within normal use; no change needed, but avoid exposing the files as a
+    public download service (manifest and files unlisted, directory listing off).
+
+Local first: add `GET /api/status` on the config server with the same fields
+(we have none today); it is needed for hardware testing regardless.
+
+## 7. Phases
+
+0. **Prereqs:** `server/public/diag.php` (written 2026-12-17, untested: no PHP on
+   the dev Mac) run once on the host (PHP limits, `disable_functions`,
+   SQLite version, writable `var/`, SSH/cron presence) and a dummy
+   manifest/POST smoke test from curl with a firmware-style User-Agent; version stamping script; `/api/status`; override
+   `verifyRollbackLater()` + proving window (this alone makes cable updates
+   safer to test); decide TODO #10.
+1. **Signing + publishing tool:** keypair, manifest builder/signer, self-verify,
+   host-side tests; unit tests for the manifest/version rules in native env.
+2. **Firmware OTA** from a manifest: signature check, `seq`, target gate, slot
+   install, rollback. Hardware tests: genuine update; tampered image refused for
+   the *right* reason (the reference's first tamper test passed for the wrong
+   one); wrong-target; replayed older `seq`; power pulled mid-download; new image
+   that cannot reach WiFi rolls back.
+3. **Data files:** per-file update with temp/rename, format and `min_fw` rules,
+   self-repair; then logos via `logos.idx`.
+4. **Polling + config UI:** interval, jitter, 304 handling, install window.
+5. **PHP server app** (§6a), buildable in parallel with 2–4 since it only needs
+   the manifest format: release verifier + upload, `report.php`, device and
+   release pages, PHP tests including a bad-signature and a replayed-`seq`
+   upload. Then the device side: status report + event reports, and `tools/
+   ota_publish.py` emitting `release.zip`.
+6. **Docs + first real release**, then bootstrap: a one-off cable flash is
+   required to get the first OTA-capable image onto the wall (and per
+   `reflashing-trips-the-wifi-rescue-hatch`, expect the setup portal after it).
+
+## 8. Open questions
+
+1. ~~Host capabilities~~ **Settled** by `diag.php` (§6b): PHP 8.5.13, SQLite,
+   zip, openssl, 30 MB uploads, `var/` location, and the Mac `curl` tests
+   (firewall, 4 MB upload, TLS 1.2). Only a real-ESP32 test remains.
+2. Is a 6–24 h poll fine, or should critical firmware fixes arrive faster?
+3. Logos: keep individual files (single-logo updates, wastes ~340 KB) or pack
+   them (TODO #10) and update the pack whole, or per-record in place?
+4. ~~One board or several~~ Manifest carries firmware per `target` (map), so
+   mixed boards are possible; the build/publish tool starts with `esp32dev` only.
+   Do any of the walls use a different board?
+5. Auto-install by default, or notify-only until the user presses a button?
+6. Is a rolled-back or failed update worth surfacing on the panel itself?
+7. ~~Where to sign~~ **Decided:** signed on the Mac, uploaded as `release.zip`;
+   the host never holds the key.
+8. ~~How many walls~~ **Decided:** several. Devices page designed for it (§6a).
+   Open follow-on: should a wall be able to follow a different channel
+   (`stable`/`beta`) from the others? Deferred; the manifest field exists.
+9. ~~Stale-device alerts~~ **Decided:** no email; the admin page is the alert.
