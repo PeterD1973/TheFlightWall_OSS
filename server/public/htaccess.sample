@@ -1,0 +1,15 @@
+# Sample only; the live file is flightwall/.htaccess. Do NOT overwrite the one on the host:
+# it carries the PHP-handler override that makes this folder run PHP 8.x.
+# Merge these lines into it by hand.
+
+Options -Indexes
+
+# If the app folder is not at <domain root>/flightwall-app, say where it is:
+# SetEnv FLIGHTWALL_APP /home/USER/additional_domains/daleynet.co.uk/flightwall-app
+
+# The manifest must never be served from a stale cache.
+<FilesMatch "^manifest\.(json|sig)$">
+    Header set Cache-Control "no-cache"
+</FilesMatch>
+
+# Optional second lock on the admin pages: cPanel -> Directory Privacy on flightwall/admin

@@ -485,7 +485,23 @@ Local first: add `GET /api/status` on the config server with the same fields
    the manifest format: release verifier + upload, `report.php`, device and
    release pages, PHP tests including a bad-signature and a replayed-`seq`
    upload. Then the device side: status report + event reports, and `tools/
-   ota_publish.py` emitting `release.zip`.
+   ota_publish.py --upload` (the zip itself is already emitted).
+   **Server side built 2026-12-17** (`server/`, see `server/README.md`; 164 PHP
+   assertions pass under PHP 8.5.8 locally, including two releases signed by the
+   real Python tool). Not yet run on the host. What it does and does not do:
+   - Built: verifier (port of `verify_dir`), safe unzip, stage/preview/publish with
+     the manifest last, refusal to overwrite a live file with different bytes,
+     `report.php` (HMAC, typed/clamped fields, per-wall rate limit, device cap,
+     opportunistic pruning), admin login with throttling and CSRF, walls list
+     (quiet / behind / up to date), wall detail (label, notes, hide, block, forget,
+     event trail), releases page, upload and `var/incoming/`, `setup.php`.
+   - The `events` table in the sketch became one `checkins` table with an `event`
+     column; a wall's current state lives on its `devices` row.
+   - Not built: pruning of old release files from the host; per-wall report keys;
+     any push to the walls (they poll); `ota_publish.py --upload`.
+   - Report wire format is fixed in `server/src/Report.php`; the firmware reporter
+     (phase 2/4) must match it: `id` 16–32 hex, `X-Sig` hex HMAC-SHA256, 4 KB cap,
+     events `poll|boot|update_started|installed|asset_installed|failed|rolled_back`.
 6. **Docs + first real release**, then bootstrap: a one-off cable flash is
    required to get the first OTA-capable image onto the wall (and per
    `reflashing-trips-the-wifi-rescue-hatch`, expect the setup portal after it).
