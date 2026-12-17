@@ -36,6 +36,8 @@ Configuration: UserConfiguration (location/filters/colors), TimingConfiguration 
 #include "utils/WebConfig.h"
 #include "utils/WifiProvisioner.h"
 #include "config/RuntimeConfig.h"
+#include "core/FirmwareUpdater.h"
+#include "utils/ProvingWindow.h"
 
 // The Arduino loop task gets 8 KB of stack by default, and the deepest path through it is the
 // enrichment chain (FlightDataFetcher -> FallbackFlightFetcher x2 -> AdsbdbFetcher -> HttpJson ->
@@ -99,6 +101,16 @@ static constexpr uint32_t      kRescueBootCount     = 3;
 static constexpr unsigned long kBootSettledMs       = 10UL * 1000UL;
 
 static bool g_bootMarkedSettled = false;
+
+// True for an over-the-air image the bootloader is still waiting to hear is healthy.  It
+// stays pending, and is reverted on the next restart, until the device proves it can do
+// its job (WiFi up AND a fetch answered) or the proving window runs out; see
+// utils/ProvingWindow.h and core/FirmwareUpdater.h.  Always false for a cable-flashed build.
+//
+// Phase 4 of docs/OTA-PLAN.md adds the update-channel check as a second proof, because the
+// flight fetch is suppressed with the screen off at night and an image installed then would
+// otherwise sit unproven until the deadline.
+static bool g_unprovenImage = false;
 // Set once the network services below have been started, so the rescue portal
 // knows whether port 80 is already spoken for.
 static bool g_networkServicesStarted = false;
@@ -186,6 +198,13 @@ void setup()
 {
     Serial.begin(115200);
     delay(200);
+
+    // Identify the image first: if it crashes later, this line says which build it was.
+    g_unprovenImage = FirmwareUpdater::awaitingValidation();
+    Serial.printf("[boot] build %u (%s) %s, partition %s, image %s, reset: %s\n",
+                  FirmwareUpdater::runningBuild(), FirmwareUpdater::runningVersion(),
+                  FirmwareUpdater::buildTarget(), FirmwareUpdater::runningPartition(),
+                  FirmwareUpdater::imageState(), FirmwareUpdater::resetReason());
 
     // Load config first so g_config is fully populated before any component reads it.
     // initialize() calls setBrightness8(g_config.display_brightness) — must be non-zero.
@@ -393,6 +412,11 @@ void loop()
         WifiProvisioner::markBootStable();
     }
 
+    // An unproven over-the-air image that has run out of time restarts into the previous one.
+    // Does not return unless there is nothing to go back to.
+    if (unprovenImageExpired(g_unprovenImage, WiFi.status() == WL_CONNECTED, (uint32_t)millis()))
+        FirmwareUpdater::rollBack();
+
     // Use the local interval when tar1090 was the active source last cycle,
     // and the (slower) API interval when OpenSky was used as fallback.
     const unsigned long intervalMs = g_stateFetcher.usedFallback()
@@ -434,6 +458,14 @@ void loop()
         {
         size_t enriched = g_fetcher->fetchFlights(g_states, g_flights);
         g_display.invalidate();
+
+        // The proof a new image owes the bootloader: it is on the network and a position
+        // source answered.  (An empty sky still counts; only a failed fetch does not.)
+        if (g_unprovenImage && g_fetcher->lastFetchSucceeded() && WiFi.status() == WL_CONNECTED)
+        {
+            FirmwareUpdater::markRunningImageValid();
+            g_unprovenImage = false;
+        }
 
         Log.printf("State vectors: %d\n", (int)g_states.size());
         Log.printf("Flights to display: %d\n", (int)enriched);

@@ -10,6 +10,7 @@ WebServer library to avoid framework include-path issues.
 #include "utils/WifiProvisioner.h"
 #include "config/RuntimeConfig.h"
 #include "core/NameFit.h"
+#include "core/DeviceStatus.h"
 #include <ArduinoJson.h>
 #include <WiFi.h>
 #include <vector>
@@ -144,6 +145,7 @@ void WebConfig::loop()
     else if (r.path == "/api/wifi/reset"    && r.method == "POST") handleWifiReset(client);
     else if (r.path == "/api/log"           && r.method == "GET")  handleGetLog(client, r);
     else if (r.path == "/api/display"       && r.method == "GET")  handleGetDisplay(client);
+    else if (r.path == "/api/status"        && r.method == "GET")  handleGetStatus(client);
     else sendHttp(client, 404, "text/plain", "Not found");
 
     client.flush();
@@ -207,6 +209,18 @@ extern const size_t kHtmlPageLen;
 void WebConfig::handleRoot(WiFiClient &c)
 {
     sendHtmlDirect(c, kHtmlPage, kHtmlPageLen);
+}
+
+// Firmware identity, image/rollback state, reset reason, heap, WiFi and filesystem
+// space.  Contains nothing private (see core/DeviceStatus.h), so it is safe to log
+// or paste when reporting a fault.
+void WebConfig::handleGetStatus(WiFiClient &c)
+{
+    JsonDocument doc;
+    DeviceStatus::build(doc.to<JsonObject>());
+    String out;
+    serializeJson(doc, out);
+    sendHttp(c, 200, "application/json", out);
 }
 
 void WebConfig::handleGetConfig(WiFiClient &c)

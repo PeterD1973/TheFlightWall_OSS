@@ -48,7 +48,14 @@ public:
     size_t fetchFlights(std::vector<StateVector> &outStates,
                         std::vector<FlightInfo>  &outFlights);
 
+    // Did the position source answer on the last fetchFlights()?  fetchFlights() returns 0
+    // both for "no aircraft in range" and for "the source failed", so a caller that needs
+    // to know the network and a source really worked (proving a new firmware image, see
+    // core/FirmwareUpdater.h) cannot tell from the count alone.
+    bool lastFetchSucceeded() const { return _lastFetchOk; }
+
 private:
+    bool _lastFetchOk = false;
     BaseStateVectorFetcher *_stateFetcher;
     BaseFlightFetcher      *_flightFetcher;
     HttpJson               &_http;

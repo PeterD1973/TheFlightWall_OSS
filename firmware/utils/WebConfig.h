@@ -11,6 +11,8 @@ Routes:
   POST /api/config        — update g_config from JSON body; saves to NVS
   POST /api/config/reset  — reset g_config to compile-time defaults
   GET  /api/log?cursor=N  — log lines since sequence number N + next cursor
+  GET  /api/status        — firmware build/version, image + rollback state, reset
+                            reason, heap, WiFi RSSI, filesystem space (nothing private)
 
 Usage:
   Call g_webConfig.begin() once after WiFi connects.
@@ -86,6 +88,7 @@ private:
     void handleWifiReset(WiFiClient &c);
     void handleGetLog(WiFiClient &c, const Req &r);
     void handleGetDisplay(WiFiClient &c);
+    void handleGetStatus(WiFiClient &c);
 };
 
 extern WebConfig g_webConfig;
