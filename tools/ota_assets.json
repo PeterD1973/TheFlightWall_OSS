@@ -1,0 +1,26 @@
+{
+  "_comment": "What tools/ota_publish.py puts in a release. Paths are relative to the repository root. owners.bin is generated per user from the celebplanes.com API (its terms forbid redistribution), so it is gitignored and OPTIONAL here: published only when the file exists on the machine doing the release. Anything published is fetchable by anyone who has the URL.",
+
+  "channel": "stable",
+
+  "targets": {
+    "esp32dev": {
+      "bin": "firmware/.pio/build/esp32dev/firmware.bin",
+      "max_size": 1507328,
+      "min_prev_build": 0
+    }
+  },
+
+  "assets": {
+    "aircraft.bin": { "src": "firmware/data/aircraft.bin", "magic": "FWAC", "min_fw": 0 },
+    "airlines.bin": { "src": "firmware/data/airlines.bin", "magic": "FWAL", "min_fw": 0 },
+    "airports.bin": { "src": "firmware/data/airports.bin", "magic": "FWAP", "min_fw": 0 },
+    "iata.bin":     { "src": "firmware/data/iata.bin",     "magic": "FWIA", "min_fw": 0 },
+    "owners.bin":   { "src": "firmware/data/owners.bin",   "magic": "FWOW", "min_fw": 0, "optional": true }
+  },
+
+  "logos": {
+    "dir": "firmware/data/logos",
+    "bytes": 2048
+  }
+}

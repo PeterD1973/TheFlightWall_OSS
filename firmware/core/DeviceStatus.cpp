@@ -12,7 +12,7 @@ extern TaskHandle_t loopTaskHandle;
 namespace
 {
     // The data files the OTA plan will manage (docs/OTA-PLAN.md section 4).
-    // owners.bin is listed because it matters for space, but is never hosted.
+    // owners.bin is per-user data: an optional asset in a release (tools/ota_assets.json).
     const char *const kDataFiles[] = {
         "/aircraft.bin", "/airlines.bin", "/airports.bin", "/iata.bin", "/owners.bin"};
 }

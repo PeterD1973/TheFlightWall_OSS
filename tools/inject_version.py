@@ -29,6 +29,7 @@ DIRTY BUILDS (uncommitted changes to tracked files) get FW_DIRTY=1 and a
 "-dirty" suffix, and the release tool must refuse to publish them.
 """
 import datetime
+import hashlib
 import json
 import os
 import subprocess
@@ -88,7 +89,14 @@ print(f"inject_version: build {build}, version {version}, target {target}")
 
 def write_version_json(target, source, env):  # noqa: F811  (SCons passes these by keyword)
     out_dir = os.path.dirname(str(target[0]))
+    # The image's own hash and size, so the release tool can tell that this file
+    # still describes the binary beside it (a rebuilt binary with a stale file
+    # would otherwise advertise the wrong version).
+    with open(str(target[0]), "rb") as f:
+        image = f.read()
     info = {
+        "bin_sha256": hashlib.sha256(image).hexdigest(),
+        "bin_size": len(image),
         "build": build,
         "version": version,
         "dirty": dirty,

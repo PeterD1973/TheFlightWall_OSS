@@ -17,7 +17,7 @@ Clients report what happened.
 | LittleFS | 1 MB, **61,440 B (60 KB) free**, measured via `/api/status` on 2026-12-17 (TODO #10) | Biggest constraint on data-file updates, see §5 |
 | Versioning | None. No `FW_VERSION`, no build stamp, no status endpoint | Must be built first |
 | TLS | Every fetcher already uses `setInsecure()` | Consistent with "signature is the trust, transport is a courier" |
-| `owners.bin` | Generated per user, licence forbids redistribution | **Never hosted, never in the manifest** |
+| `owners.bin` | Generated per user from celebplanes.com; its terms forbid redistribution, so it is gitignored | **Now an optional asset (decided 2026-12-17)**: published only from a machine that has it. It is then fetchable by anyone who has the URL, which is the user's call to make; see open question 10 |
 
 Changing `partitions.csv` can never be done over the air.
 
@@ -81,8 +81,8 @@ https://<site>/flightwall/
   manifest.sig        base64 DER ECDSA over the exact bytes of manifest.json
   fw/esp32dev-<build>.bin
   data/aircraft-<ver>.bin  airlines-<ver>.bin  airports-<ver>.bin  iata-<ver>.bin
-  data/logos.idx      listing of every logo + hash (itself hashed in the manifest)
-  data/logos/<ICAO>.bin
+  data/logos-<ver>.idx           one line per logo: "<ICAO> <first 32 hex of its SHA-256>"
+  data/logos/<ICAO>.<hash12>.bin  immutable name = first 12 hex of the logo's SHA-256
 ```
 
 Versioned file names make files immutable, so caches and half-uploaded files
@@ -93,17 +93,24 @@ Sketch of `manifest.json`:
 
 ```json
 {
-  "seq": 42, "issued": "2026-12-17T10:00:00Z", "channel": "stable",
-  "firmware": { "esp32dev": { "build": 118, "version": "1.4.0",
+  "format": 1, "seq": 42, "issued": "2026-12-17T10:00:00Z", "channel": "stable",
+  "firmware": { "esp32dev": { "build": 118, "version": "4c278a6",
                   "min_prev_build": 100, "file": "fw/esp32dev-118.bin",
-                  "size": 1249136, "sha256": "…" } },
+                  "size": 1252624, "sha256": "…" } },
   "assets": {
-    "airports.bin": { "ver": 3, "fmt": 2, "min_fw": 110, "size": 112316, "sha256": "…", "file": "data/airports-3.bin" },
-    "iata.bin":     { "ver": 2, "fmt": 2, "min_fw": 105, "size": 71911,  "sha256": "…", "file": "data/iata-2.bin" },
-    "logos.idx":    { "ver": 17, "size": 4300, "sha256": "…", "file": "data/logos.idx" }
-  }
+    "airports.bin": { "ver": 3, "fmt": 2, "min_fw": 110, "file": "data/airports-3.bin", "size": 112316, "sha256": "…" },
+    "iata.bin":     { "ver": 2, "fmt": 2, "min_fw": 105, "file": "data/iata-2.bin",     "size": 71911,  "sha256": "…" }
+  },
+  "logos": { "ver": 17, "count": 172, "bytes": 2048,
+             "path": "data/logos/{icao}.{h12}.bin",
+             "index": { "file": "data/logos-17.idx", "size": 6383, "sha256": "…" } }
 }
 ```
+
+(As built, 2026-12-17: `fmt` is read from each table's own header version byte,
+so it cannot be mistyped; the tool also checks each table's 4-byte magic, so a
+wrong file cannot go out as `airports.bin`. The logo index costs ~37 bytes per
+logo, 6.4 KB for 172.)
 
 Device order of checks: verify signature over the raw bytes **before parsing**,
 then `seq >= stored seq`, then `target`, then per-item rules.
@@ -113,12 +120,37 @@ usually force HTTPS and redirect from HTTP; the signature makes the transport
 irrelevant to safety). Plain HTTP would also be safe and saves ~40 KB of TLS
 heap; keep it as a config option.
 
-Signing tool: `tools/ota_publish.py` (or shell): builds the manifest from the
-files, hashes them, signs, self-verifies with the public key, refuses a dirty
-git tree, and writes a ready-to-upload folder. Private key lives in the macOS
-Keychain or an offline file with mode 600 (the reference keeps theirs in
-1Password; use whatever you already trust), never in the repo, and with an
-offline backup, since losing it means a cable for every device.
+Signing tool: **built 2026-12-17**, `tools/ota_publish.py` (Python 3 + the
+`openssl` command, no pip packages; config in `tools/ota_assets.json`; 25 tests in
+`tools/test_ota_publish.py`).
+
+```
+ota_publish.py keygen                  once: key at ~/.flightwall/ota-signing-key.pem, mode 600
+ota_publish.py pubkey                  the public half, for the firmware (phase 2)
+ota_publish.py release [--prev URL]    build, sign, self-verify, zip -> dist/ota/releases/
+ota_publish.py verify <folder|zip> --pubkey FILE
+```
+
+It versions against the previous manifest (the newest in `dist/ota/releases/`, or
+`--prev <site url>`, which it fetches and verifies against your key): unchanged
+bytes keep their version, changed ones go up by one, `seq` always goes up. It
+refuses: a dirty build, a `fw_version.json` that does not describe the binary
+beside it (the build now stamps the image's SHA-256 into it), a firmware build
+number not newer than the published one, an image over the slot size or without
+the ESP32 magic byte, a table with the wrong magic, a logo of the wrong size, a
+group-readable key, and a release where nothing changed (`--force` overrides).
+`owners.bin` is in the config as `"optional": true` (magic `FWOW`): it ships when
+the file exists on the signing machine, and is left out (with a note, and not
+counted as a change) when it does not, so devices keep their current copy. The
+zip is always the full
+set of files (about 1 MB), with the manifest last; the server skips files it
+already holds. It then re-verifies what it wrote, from disk, with the public key.
+
+The private key lives in an offline file with mode 600 or the macOS Keychain (the
+reference keeps theirs in 1Password; use whatever you already trust), never in the
+repo, and with an offline backup, since losing it means a cable for every device.
+**Run `keygen` yourself**: the real key should be created by you, on the machine
+you will sign from, not by a coding session.
 
 ## 4. Versioning
 
@@ -177,8 +209,8 @@ hash only, then delete and rewrite, re-hash after. A power cut leaves the table
 missing, which the stores already treat as "disabled", and the next poll repairs
 it. Do not stage in the other OTA slot: it holds the rollback image.
 
-Logos: keep individual files so single logos can be swapped. `logos.idx` (ICAO
-+ short hash + ver, ~25 B per logo) is hashed by the manifest; the device diffs
+Logos: keep individual files so single logos can be swapped. The logo index
+(`ICAO` + 128-bit hash prefix, ~37 B per logo) is hashed by the manifest; the device diffs
 it against local files and fetches only changed ones by name. This keeps the
 manifest tiny and conflicts with TODO #10's packing, see open question 3.
 
@@ -439,7 +471,9 @@ Local first: add `GET /api/status` on the config server with the same fields
    safer to test); decide TODO #10.
 1. **Signing + publishing tool:** keypair, manifest builder/signer, self-verify,
    host-side tests; unit tests for the manifest/version rules in native env.
-2. **Firmware OTA** from a manifest: signature check, `seq`, target gate, slot
+2. **Firmware OTA** from a manifest (the signing public key is already recorded in
+   `firmware/config/OtaSigningKey.h`, checked against the private key on
+   2026-12-17; phase 2 includes it, and adds a second offline backup key slot): signature check, `seq`, target gate, slot
    install, rollback. Hardware tests: genuine update; tampered image refused for
    the *right* reason (the reference's first tamper test passed for the wrong
    one); wrong-target; replayed older `seq`; power pulled mid-download; new image
@@ -475,3 +509,10 @@ Local first: add `GET /api/status` on the config server with the same fields
    Open follow-on: should a wall be able to follow a different channel
    (`stable`/`beta`) from the others? Deferred; the manifest field exists.
 9. ~~Stale-device alerts~~ **Decided:** no email; the admin page is the alert.
+10. `owners.bin` is celebplanes.com data whose terms forbid redistribution, and a
+    file on the web host is fetchable by anyone who has its URL (the folder has
+    no listing, but a URL is not a secret). Options: accept that (small personal
+    use, unlisted URL); or gate `data/owners-*` behind a download key the wall
+    sends (the same HMAC key as status reports, checked by a small PHP script
+    in front of that one folder); or leave it out of OTA. Decided for now:
+    published as an optional asset; revisit before anyone else knows the URL.

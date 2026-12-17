@@ -13,3 +13,6 @@ tools/.celebplanes_cache/
 # Python bytecode
 __pycache__/
 PR_DESCRIPTION.md
+
+# OTA release output (tools/ota_publish.py)
+dist/
