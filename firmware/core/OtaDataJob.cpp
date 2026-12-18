@@ -1,4 +1,5 @@
 #include "core/OtaDataJob.h"
+#include "core/OtaBuf.h"
 
 #include <LittleFS.h>
 #include <WiFi.h>
@@ -140,40 +141,8 @@ namespace
     }
 
     // ── fetching ─────────────────────────────────────────────────────────────
-    /** A fixed buffer taken with malloc BEFORE the connection is opened.  This build has no C++
-     *  exceptions, so a std::string that has to grow while a TLS session holds most of the heap
-     *  does not throw, it aborts the whole device (seen on the wall: bad_alloc in append). */
-    struct Buf
-    {
-        uint8_t *p = nullptr;
-        size_t   n = 0;
-        size_t   cap = 0;
-        bool     over = false;
-        ~Buf() { free(p); }
-        bool alloc(size_t c)
-        {
-            free(p);
-            p = (uint8_t *)malloc(c ? c : 1);
-            n = 0;
-            over = false;
-            cap = p ? c : 0;
-            return p != nullptr;
-        }
-    };
-
-    void bufSink(void *c, const uint8_t *d, size_t n)
-    {
-        Buf &b = *(Buf *)c;
-        if (b.over)
-            return;
-        if (b.n + n > b.cap)
-        {
-            b.over = true;
-            return;
-        }
-        memcpy(b.p + b.n, d, n);
-        b.n += n;
-    }
+    using OtaBuf::Buf;
+    using OtaBuf::bufSink;
 
     HttpJsonOptions opts(const char *ua, uint32_t timeoutMs)
     {

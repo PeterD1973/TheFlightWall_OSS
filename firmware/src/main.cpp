@@ -108,9 +108,9 @@ static bool g_bootMarkedSettled = false;
 // its job (WiFi up AND a fetch answered) or the proving window runs out; see
 // utils/ProvingWindow.h and core/FirmwareUpdater.h.  Always false for a cable-flashed build.
 //
-// Phase 4 of docs/OTA-PLAN.md adds the update-channel check as a second proof, because the
-// flight fetch is suppressed with the screen off at night and an image installed then would
-// otherwise sit unproven until the deadline.
+// The update-channel check (OtaUpdater::channelProved(), phase 4 of docs/OTA-PLAN.md) is a second
+// proof, because the flight fetch is suppressed with the screen off at night and an image
+// installed then would otherwise sit unproven until the deadline.
 static bool g_unprovenImage = false;
 // Set once the network services below have been started, so the rescue portal
 // knows whether port 80 is already spoken for.
@@ -221,6 +221,9 @@ void setup()
             else if (t == "aircraft.bin") g_aircraftTypes.initialize();
             else if (t == "owners.bin")   g_owners.initialize();
         });
+    // The install window ("when quiet") asks these two questions, on the loop task only.
+    OtaUpdater::setViewerProbes([]() { return isNightActive(); },
+                                []() { return !noFlightsVisible(g_flights); });
     applyTimezone();      // local time (clock screen, night mode, log timestamps) follows the saved zone
 
     g_display.initialize();
@@ -431,6 +434,17 @@ void loop()
 
     // A check or install asked for from the config page.  Blocks while it runs.
     OtaUpdater::service();
+
+    // The other proof a new image can give: it fetched a signature-verified manifest from the
+    // update host, so its network path works end to end.  The flight fetch below is suppressed
+    // with the screen off at night, and an image installed then would otherwise run out its
+    // proving window and be reverted for nothing.
+    if (g_unprovenImage && OtaUpdater::channelProved() && WiFi.status() == WL_CONNECTED)
+    {
+        Log.println("[ota] the new image reached the update host and verified its manifest: marked valid");
+        FirmwareUpdater::markRunningImageValid();
+        g_unprovenImage = false;
+    }
 
     // Use the local interval when tar1090 was the active source last cycle,
     // and the (slower) API interval when OpenSky was used as fallback.

@@ -481,7 +481,7 @@ Local first: add `GET /api/status` on the config server with the same fields
    **Built 2026-12-17, hardware-tested 2026-12-18 (233 native tests pass):**
    `core/OtaUpdater.{h,cpp}` + `utils/OtaManifest.h`. Manual only: the config page's
    "Firmware updates" card has the manifest address, **Check now** and **Install**
-   (`GET/POST /api/ota`); polling is phase 4. Checks, in order: signature (mbedtls, primary
+   (`GET/POST /api/ota`); polling is phase 4 (below). Checks, in order: signature (mbedtls, primary
    key then the backup slot in `OtaSigningKey.h`, which is empty until you make a second
    key) -> format -> `seq` not below the NVS floor (a verified manifest raises it) -> this
    board's entry (`NoTarget` if absent) -> `fw/` file name safe, hash/size well-formed,
@@ -573,6 +573,78 @@ Local first: add `GET /api/status` on the config server with the same fields
      Not exercised: an interrupted *logo* write, the display showing a replaced logo, a real
      (non-rig) host with HTTP/1.1 keep-alive over a long run.
 4. **Polling + config UI:** interval, jitter, 304 handling, install window.
+   **Built 2026-12-18; 274 native tests pass; hardware-tested the same day (results at the end of this item):** `utils/OtaSchedule.h`
+   (the rules, 22 native tests), polling and auto-install in `core/OtaUpdater.cpp`, conditional
+   GET in `utils/HttpJson`, a settings block in the "Firmware updates" card
+   (`POST /api/ota {"settings":{auto,interval_h,when}}`, stored in the `ota` NVS namespace).
+   Decisions made while building it (the two open questions were settled as *defaults*, both
+   changeable on the page):
+   - *Poll interval:* 12 h, range 1-168 h, +-10 % jitter. First check 10 min after boot plus up to 2 min
+     of spread, so walls that lost power together do not arrive together.
+   - *Auto-install:* a four-step setting, **default "check, and tell me"** (installs nothing):
+     off / check only / + data files and logos / + firmware. Nothing installs by itself until the
+     user picks 2 or 3 on the page.
+   - *Install window* (applies to automatic installs only; the buttons always work): default
+     "when the wall is quiet" = the night window is on, or no flight is on show; the other choice is
+     "as soon as it is found". The night window is the existing night-mode setting; if night mode is
+     off, quiet means "no flight on show".
+   - *Once per release:* an automatic install is tried once per manifest `seq`; if it fails it waits
+     for a new release or a button press (no loop of failing downloads). Firmware goes first, data
+     follows at the next poll after the new image has proved itself. Never while on probation.
+   - *Failures back off* 15, 30, 60, then 120 min (the existing `SourceBackoff`), never beyond the
+     interval; not being on WiFi retries in a minute and is not a failure. An image on probation
+     retries every 2 min instead, because its life depends on it.
+   - *Proof by manifest check:* a signature-verified manifest fetch counts as the proof a new image
+     owes the bootloader (`OtaUpdater::channelProved()`, used in `main.cpp`), because the flight
+     fetch is suppressed with the screen off at night and a night install would otherwise be rolled
+     back at the 15 min deadline for nothing. An image on probation therefore checks about 90 s after
+     boot rather than 10 min. This is a weaker proof than a flight fetch (it shows the network, TLS,
+     DNS and the signature path work, not the flight sources), and it is also given by a replayed old
+     manifest; rollback guards against broken images, not against a hostile network.
+   - *304:* an automatic poll sends `If-None-Match` / `If-Modified-Since` from the last manifest that
+     verified **this boot** (kept in RAM only, never in NVS) and on 304 skips the signature, the
+     data check and the install decision: the old offers stand. "Check now" always reads
+     everything, and is the way to re-hash the local data files after a cable `uploadfs`. The host's
+     own ETag/Last-Modified is used (Apache sends them for static files; the `no-cache` header in
+     `htaccess.sample` still allows revalidation).
+   - *Manifest and signature fetches now use the malloc'd buffer and retry once* (`core/OtaBuf.h`,
+     shared with the data job), closing the gap noted under item 3.
+   - **Wall test, 2026-12-18** (throwaway key, local HTTPS host, builds 1200-1204 via the build
+     override, timers temporarily shortened so that 1 "hour" = 1 minute, first check 30 s after boot).
+     Passed: first automatic check after the address was set; later polls sent `If-None-Match` and
+     `If-Modified-Since` and got 304 (and "Check now" always did a full read); a host with no validators
+     was polled in full each time; host down: failures counted and the wait grew 20 s, 40 s, then held at
+     the interval cap, and the next good poll cleared it (a 304 with the saved validators); a bad signature
+     was REFUSED with the same back-off and no validators kept, and a good release afterwards was
+     accepted; mode "off" made no request at all in 150 s; mode "check only" saw build 1201 on offer over
+     several polls and never installed it; a closed install window ("will install when the wall is
+     quiet", flights on show) held the install across polls, and opening the night window started the
+     install within a minute; **automatic firmware install** of 1201, 1202 and 1203 end to end
+     (download, hash, reboot into the other slot, proving, `installed`); **proof by the manifest check**
+     with the flight-fetch proof disabled in the test image (`marked valid` 110 s after boot, then the
+     waiting data table installed); automatic data install (a table and two logos) once per release; a
+     tampered table was tried once, refused with the old file kept, and **not retried** on the following
+     polls while the logo in the same release was installed; "data files only" mode installed a table
+     while a firmware offer was pending and did not install the firmware.
+   - **Defects found only on hardware, all fixed:** (1) *the 8 KB manifest buffer I took before the
+     connection left no room for a TLS session* (largest free block is ~45 KB and a session needs
+     two 16.8 KB pieces): connects failed with "SSL - Memory allocation failed" and an old image could
+     not even check, and the failed polls then also kept offering an install. Now 4 KB, the signature
+     buffer is taken after the session is up, unused tail is given back before the next request, and
+     the connection is kept for the signature and the logo index instead of reconnecting (one
+     handshake per check). (2) After a failed poll a later 304 left the old failure message on the
+     page; it now restores the message of the last verified check, and that message is updated by a
+     data install, which also says when a firmware offer is still standing. (3) "Data files only" mode
+     was blocked by a pending firmware offer it was not going to install (the page's button keeps
+     firmware first). Also seen, not changed: the first check after every boot reads everything
+     (the validators are RAM-only), and a full check takes ~30 s because it hashes every logo, during
+     which the loop task, and so the display, does not update.
+   - Not exercised: a probation image whose check fails (the 2-minute retries are native-tested only),
+     the check-interval jitter over a long run, a physical power cut during an automatic install, and a
+     real host (Apache ETag/Last-Modified) rather than the Python one. The config page's settings
+     controls were used through `POST /api/ota` only, not clicked.
+     The wall was then returned to a normal build (117) with the original data files, OTA state cleared
+     (seq 0, no address) and the night-mode settings restored.
 5. **PHP server app** (§6a), buildable in parallel with 2–4 since it only needs
    the manifest format: release verifier + upload, `report.php`, device and
    release pages, PHP tests including a bad-signature and a replayed-`seq`

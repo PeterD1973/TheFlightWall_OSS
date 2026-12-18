@@ -1,8 +1,9 @@
 /*
 Purpose: Over-the-air updates from a signed release manifest: the firmware (phase 2 of
 docs/OTA-PLAN.md) and, since phase 3, the lookup tables and logos (core/OtaDataJob.h).
-Started by hand from the config page ("Check now", "Install", "Update data files").
-Polling on a timer comes in a later phase.
+Started by hand from the config page ("Check now", "Install", "Update data files"), and,
+since phase 4, by a timer: the wall checks by itself every N hours (utils/OtaSchedule.h) and,
+if the settings allow it, installs what it finds, firmware only when the wall is quiet.
 
 The chain of trust, in the order it is checked:
   1. manifest.json and manifest.sig are fetched over HTTPS (TLS is not what is trusted:
@@ -44,6 +45,24 @@ namespace OtaUpdater
      * re-read the header.
      */
     void begin(HttpJson &http, NotifyFn notify, OtaDataJob::ReloadFn reload);
+
+    /** A yes/no question about the wall, answered on the loop task. */
+    typedef bool (*ProbeFn)();
+
+    /** Tell the updater how to tell whether anybody is looking at the wall, for the install
+     *  window: `nightActive` = the night window is on; `flightsOnShow` = a flight is being
+     *  drawn.  Both are called from the loop task only. */
+    void setViewerProbes(ProbeFn nightActive, ProbeFn flightsOnShow);
+
+    /** True once this boot has fetched a manifest whose signature verified: the wall's network
+     *  path works end to end.  main.cpp takes this as the proof an installed image owes the
+     *  bootloader, because the flight fetch cannot give it while the screen is off at night. */
+    bool channelProved();
+
+    /** Save the automatic-update settings: mode 0 off / 1 check only / 2 + data files / 3 +
+     *  firmware; interval in hours (1-168); when 0 any time / 1 when quiet.  False, and nothing
+     *  saved, if a value is out of range. */
+    bool setSettings(int autoMode, int intervalHours, int when);
 
     /** The manifest URL, or "" if none is set. */
     String manifestUrl();

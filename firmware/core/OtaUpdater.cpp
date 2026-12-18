@@ -11,17 +11,22 @@
 
 #include "config/OtaSigningKey.h"
 #include "core/FirmwareUpdater.h"
+#include "core/OtaBuf.h"
 #include "core/OtaDataJob.h"
 #include "core/OtaSelfTestVector.h"
 #include "utils/HttpJson.h"
 #include "utils/OtaManifest.h"
+#include "utils/OtaSchedule.h"
 #include "utils/TelnetLogger.h"
 
 namespace
 {
     // ── limits ───────────────────────────────────────────────────────────────
-    constexpr size_t   kMaxManifestBytes = 16 * 1024;
-    constexpr size_t   kMaxSigBytes      = 512;
+    // A real manifest is ~1.7 KB.  The buffer is taken BEFORE the TLS session (see OtaBuf.h), out of the
+    // one big free block the session needs two 16.8 KB pieces of: on this heap (largest block ~45 KB) an
+    // 8 KB buffer made every connect fail with "no room for a TLS session" (wall test, 2026-12-18).
+    constexpr size_t   kMaxManifestBytes = 4 * 1024;
+    constexpr size_t   kMaxSigBytes      = 256;      // base64 of a 72-byte DER signature is 96
     constexpr size_t   kMaxDerBytes      = 128;      // an ECDSA P-256 signature is 70-72
     constexpr uint32_t kMinHeapForTls    = 45000;    // largest free block a TLS session needs
     constexpr uint32_t kDefaultSlotBytes = 0x170000; // partitions.csv
@@ -43,6 +48,36 @@ namespace
     uint32_t g_badBuild  = 0;   // a build that was installed and rolled back
     char     g_lastResult[16] = "";   // "installed", "rolled_back", "failed", or ""
     char     g_lastDetail[112] = "";
+
+    // Settings (NVS, namespace "ota") and the automatic schedule (utils/OtaSchedule.h)
+    uint8_t  g_auto      = OtaSchedule::kDefaultAuto;
+    uint16_t g_intervalH = OtaSchedule::kDefaultIntervalHours;
+    uint8_t  g_when      = OtaSchedule::kDefaultWhen;
+    bool     g_haveUrl   = false;                   // cached: service() runs every 10 ms, NVS is slow
+    OtaSchedule::Timer g_timer;
+    OtaUpdater::ProbeFn g_nightFn   = nullptr;      // is the night window on?
+    OtaUpdater::ProbeFn g_flightsFn = nullptr;      // is a flight on show?
+    std::atomic<bool> g_windowOpen{true};           // refreshed on the loop task about once a second
+    uint32_t g_windowAtMs = 0;
+    bool     g_pollRun = false;                     // the check now running was started by the timer
+    bool     g_channelProved = false;               // a signature-verified manifest was fetched this boot
+    HttpValidators g_val;                           // ETag / Last-Modified of the last VERIFIED manifest
+    bool     g_haveVal = false;
+    uint32_t g_curSeq = 0;                          // seq of the manifest the offers below came from
+    uint32_t g_autoFwSeq = 0;                       // an automatic firmware install was started for this seq
+    uint32_t g_autoDataSeq = 0;                     // ... and a data install
+    bool     g_checkWasPoll = false;                // the last finished check was an automatic one
+    bool     g_checkUnchanged = false;              // ... and the host answered 304
+
+    // How a check ended, for the schedule.
+    enum class Outcome : uint8_t
+    {
+        Verified,      // a genuine, signature-verified manifest was read (or the host said unchanged)
+        Failed,        // could not get one: network, memory, host down, a signature that does not verify
+        Unavailable,   // could not even try (no WiFi): not a failure
+    };
+    Outcome g_outcome = Outcome::Unavailable;
+    char    g_goodMsg[200] = "";      // the message of the last check that read a genuine manifest
 
     // Last check
     char          g_checkMsg[200] = "never checked";
@@ -139,52 +174,52 @@ namespace
     }
 
     // ── downloads ────────────────────────────────────────────────────────────
-    struct BufCtx
-    {
-        std::string *out;
-        size_t       cap;
-        bool         over;
-    };
+    enum class Fetch : uint8_t { Ok, NotModified, Failed };
 
-    void bufSink(void *c, const uint8_t *d, size_t n)
+    /** Fetch a small file into `out`, which the caller has already allocated (see OtaBuf.h).
+     *  `hdr` are extra request headers (a conditional GET); `val` receives the reply's
+     *  ETag / Last-Modified.  On Failed, `err` says why. */
+    Fetch fetchSmall(const String &url, OtaBuf::Buf &out, String &err, const HttpHeader *hdr = nullptr,
+                     uint8_t nHdr = 0, HttpValidators *val = nullptr)
     {
-        BufCtx &b = *(BufCtx *)c;
-        if (b.over)
-            return;
-        if (b.out->size() + n > b.cap)
-        {
-            b.over = true;
-            return;
-        }
-        b.out->append((const char *)d, n);
-    }
-
-    /** Fetch a small file into `out`.  On failure `err` says why. */
-    bool fetchSmall(const String &url, size_t cap, std::string &out, String &err)
-    {
-        out.clear();
-        BufCtx ctx{&out, cap, false};
         HttpJsonOptions o;
         o.timeoutMs = 15000;
         o.userAgent = g_userAgent;
-        const HttpJsonResult r = g_http->getStreamed(url, bufSink, &ctx, nullptr, o);
+        o.extraHeaders = hdr;
+        o.extraHeaderCount = nHdr;
+        o.validatorsOut = val;
+        out.reset();
+        HttpJsonResult r = g_http->getStreamed(url, OtaBuf::bufSink, &out, nullptr, o);
+        if (r == HttpJsonResult::Failed)
+        {
+            // A TLS session needs two 16 KB blocks at once and the heap is shared with the display
+            // and the flight fetchers, so a connect can fail for want of memory at an unlucky moment
+            // (seen on the wall, always the 2nd or 3rd connection of a check).  Drop the session,
+            // give the allocator a moment, and try once more.
+            g_http->close();
+            delay(1500);
+            out.reset();
+            r = g_http->getStreamed(url, OtaBuf::bufSink, &out, nullptr, o);
+        }
+        if (r == HttpJsonResult::NotModified)
+            return Fetch::NotModified;
         if (r == HttpJsonResult::NotFound)
         {
             err = "not found (HTTP 404)";
-            return false;
+            return Fetch::Failed;
         }
         if (r != HttpJsonResult::Ok)
         {
             err = String("download failed (") + (g_http->lastStatus() > 0 ? "HTTP " + String(g_http->lastStatus())
                                                                            : String("connection error ") + g_http->lastStatus()) + ")";
-            return false;
+            return Fetch::Failed;
         }
-        if (ctx.over)
+        if (out.over)
         {
             err = "file is larger than expected";
-            return false;
+            return Fetch::Failed;
         }
-        return true;
+        return Fetch::Ok;
     }
 
     String sigUrlFor(const String &manifestUrl)
@@ -268,48 +303,101 @@ namespace
     }
 
     // ── the two jobs ─────────────────────────────────────────────────────────
-    void finishCheck(const char *message)
+    void finishCheck(const char *message, Outcome outcome)
     {
         setText(g_checkMsg, sizeof g_checkMsg, message);
         g_checkedAtMs = millis();
         g_checked = true;
+        g_outcome = outcome;
+        g_checkWasPoll = g_pollRun;
+        g_checkUnchanged = false;
+        if (outcome == Outcome::Verified)
+            setText(g_goodMsg, sizeof g_goodMsg, message);
         g_state = Idle;
     }
 
-    void doCheck()
+    /** `conditional`: an automatic poll, which asks the host "changed since the one I verified?"
+     *  and skips everything when the answer is 304.  A check pressed by hand always reads it all. */
+    void doCheck(bool conditional)
     {
         g_state = Checking;
-        g_haveUpdate = false;
+        if (!conditional)
+            g_haveUpdate = false;
         const String url = OtaUpdater::manifestUrl();
         if (url.isEmpty())
-            return finishCheck("no manifest URL is set");
+            return finishCheck("no manifest URL is set", Outcome::Unavailable);
         if (!g_selfTestOk)
-            return finishCheck("signature self-test failed: updates are disabled");
+            return finishCheck("signature self-test failed: updates are disabled", Outcome::Failed);
         if (WiFi.status() != WL_CONNECTED)
-            return finishCheck("not connected to WiFi");
+            return finishCheck("not connected to WiFi", Outcome::Unavailable);
         if (ESP.getMaxAllocHeap() < kMinHeapForTls)
-            return finishCheck("not enough free memory for a secure connection right now");
+            return finishCheck("not enough free memory for a secure connection right now", Outcome::Failed);
 
-        std::string manifest, sigText;
+        // Taken before any connection exists; see OtaBuf.h.  The signature buffer is small enough to
+        // be taken once the session is up.
+        OtaBuf::Buf manifest, sigText;
+        if (!manifest.alloc(kMaxManifestBytes))
+            return finishCheck("not enough free memory for a secure connection right now", Outcome::Failed);
+
         String err;
-        if (!fetchSmall(url, kMaxManifestBytes, manifest, err))
-            return finishCheck((String("manifest: ") + err).c_str());
-        if (!fetchSmall(sigUrlFor(url), kMaxSigBytes, sigText, err))
-            return finishCheck((String("signature file: ") + err).c_str());
-        g_http->close();
+        HttpHeader cond[2];
+        uint8_t nCond = 0;
+        if (conditional && g_haveVal)
+        {
+            if (g_val.etag[0])
+                cond[nCond++] = {"If-None-Match", g_val.etag};
+            if (g_val.lastModified[0])
+                cond[nCond++] = {"If-Modified-Since", g_val.lastModified};
+        }
+        HttpValidators fresh;
+        const Fetch fm = fetchSmall(url, manifest, err, cond, nCond, &fresh);
+        if (fm == Fetch::Failed)
+            return finishCheck((String("manifest: ") + err).c_str(), Outcome::Failed);
+        if (fm == Fetch::NotModified)
+        {
+            // The same manifest this wall already verified this boot: its offers still stand, and
+            // nothing else needs fetching.  (Local files are not re-hashed; "Check now" does that.)
+            g_http->close();
+            // After a failed poll the page would still say so: restore what the verified check said.
+            setText(g_checkMsg, sizeof g_checkMsg, g_goodMsg);
+            g_checkedAtMs = millis();
+            g_checkWasPoll = g_pollRun;
+            g_checkUnchanged = true;
+            g_outcome = Outcome::Verified;
+            g_state = Idle;
+            Log.println("[ota] check: manifest unchanged (HTTP 304)");
+            return;
+        }
+        g_haveVal = false;        // only a signature-verified manifest earns validators
+        g_haveUpdate = false;
+        // The connection is kept for the next request (the signature, then the logo index): a second
+        // TLS handshake needs two 16 KB blocks and is the thing that fails on a fragmented heap.
+        if (!sigText.alloc(kMaxSigBytes))
+            return finishCheck("not enough free memory for a secure connection right now", Outcome::Failed);
+        if (fetchSmall(sigUrlFor(url), sigText, err) == Fetch::Failed)
+            return finishCheck((String("signature file: ") + err).c_str(), Outcome::Failed);
 
         uint8_t der[kMaxDerBytes];
-        const size_t derLen = Ota::base64Decode(sigText.data(), sigText.size(), der, sizeof der);
-        if (derLen == 0 || !verifyManifest((const uint8_t *)manifest.data(), manifest.size(), der, derLen))
+        const size_t derLen = Ota::base64Decode((const char *)sigText.p, sigText.n, der, sizeof der);
+        sigText.release();
+        manifest.shrinkToFit();      // the unused part of the 4 KB taken up front
+        if (derLen == 0 || !verifyManifest(manifest.p, manifest.n, der, derLen))
         {
             Log.println("[ota] manifest signature did NOT verify; ignoring this release");
-            return finishCheck("REFUSED: the manifest's signature does not verify");
+            return finishCheck("REFUSED: the manifest's signature does not verify", Outcome::Failed);
         }
+        // A genuine manifest was fetched over this image's own network path: that is the proof of
+        // life a new image owes the bootloader even while the flight fetch is suppressed at night.
+        g_channelProved = true;
+        g_val = fresh;
+        g_haveVal = fresh.any();
 
         const esp_partition_t *next = esp_ota_get_next_update_partition(nullptr);
         Ota::Context ctx{FirmwareUpdater::buildTarget(), FirmwareUpdater::runningBuild(), g_storedSeq,
                          next ? (uint32_t)next->size : kDefaultSlotBytes, g_badBuild};
-        const Ota::Result r = Ota::evaluate(manifest.data(), manifest.size(), ctx);
+        const Ota::Result r = Ota::evaluate((const char *)manifest.p, manifest.n, ctx);
+        if (r.seq != 0)
+            g_curSeq = r.seq;
 
         // A genuine manifest raises the anti-replay floor, whatever it then says to do.
         const bool genuine = r.verdict != Ota::Verdict::BadJson && r.verdict != Ota::Verdict::BadFormat
@@ -327,7 +415,7 @@ namespace
                          || r.verdict == Ota::Verdict::NeedsStepping;
         g_baseUrl = Ota::manifestBaseUrl(url.c_str());
         if (dataOk && !g_baseUrl.empty())
-            OtaDataJob::check(*g_http, g_userAgent, g_baseUrl, manifest.data(), manifest.size(),
+            OtaDataJob::check(*g_http, g_userAgent, g_baseUrl, (const char *)manifest.p, manifest.n,
                               FirmwareUpdater::runningBuild());
         else
             OtaDataJob::clear();
@@ -360,8 +448,8 @@ namespace
             else
                 snprintf(msg + used, sizeof msg - used, "; some data files could not be judged (see below)");
         }
-        Log.printf("[ota] check: %s\n", msg);
-        finishCheck(msg);
+        Log.printf("[ota] check%s: %s\n", g_pollRun ? " (automatic)" : "", msg);
+        finishCheck(msg, Outcome::Verified);
     }
 
     void failInstall(const char *why)
@@ -380,11 +468,15 @@ namespace
         g_state = Idle;
     }
 
-    void doInstallData()
+    /** `autoRun`: started by the timer's own rules.  The page's button keeps "firmware first"; an
+     *  automatic data install in "data files only" mode must not wait for a firmware update the
+     *  user has chosen not to take automatically (a table that needs newer firmware carries
+     *  `min_fw` and is skipped on its own). */
+    void doInstallData(bool autoRun = false)
     {
         if (!OtaDataJob::hasWork())
             return failData("nothing to install: check first");
-        if (g_haveUpdate)
+        if (g_haveUpdate && !autoRun)
             return failData("a firmware update is on offer; install that first, then the data files");
         if (FirmwareUpdater::awaitingValidation())
             return failData("the running image is still on probation; wait until it has proved itself");
@@ -413,7 +505,14 @@ namespace
             snprintf(msg, sizeof msg, "data files are up to date");
         else
             snprintf(msg, sizeof msg, "%s still to do; press Update data files to try again", left.c_str());
+        if (g_haveUpdate)     // the firmware offer is still standing (data-only mode, or a closed window)
+        {
+            char with[200];
+            snprintf(with, sizeof with, "build %u is available; %s", (unsigned)g_fw.build, msg);
+            setText(msg, sizeof msg, with);
+        }
         setText(g_checkMsg, sizeof g_checkMsg, msg);
+        setText(g_goodMsg, sizeof g_goodMsg, msg);   // what a later 304 will restore
         g_checkedAtMs = millis();
         g_state = Idle;
     }
@@ -493,6 +592,108 @@ namespace
         ESP.restart();
     }
 
+    // ── the automatic part ───────────────────────────────────────────────────
+    /** A check, by hand or from the timer; then the timer is told how it went. */
+    void runCheck(bool poll)
+    {
+        g_pollRun = poll;
+        doCheck(poll);
+        g_pollRun = false;
+        const uint32_t now = millis();
+        const uint32_t rnd = esp_random();
+        switch (g_outcome)
+        {
+        case Outcome::Verified:    g_timer.verified(now, g_intervalH, rnd); break;
+        case Outcome::Failed:      if (poll) g_timer.failed(now, g_intervalH, rnd); break;
+        case Outcome::Unavailable: if (poll) g_timer.deferred(now); break;
+        }
+        if (poll && g_outcome == Outcome::Failed)
+            Log.printf("[ota] automatic check failed (%u in a row); next try in %u min\n", (unsigned)g_timer.failures(),
+                       (unsigned)(g_timer.untilDue(now) / OtaSchedule::kMinute));
+    }
+
+    /** Once a second: may an install start now?  Asks main.cpp's probes on THIS task only, because
+     *  they read the flight list, which the web server's task must not touch. */
+    bool windowOpenNow()
+    {
+        const uint32_t now = millis();
+        if (g_windowAtMs == 0 || now - g_windowAtMs >= 1000)
+        {
+            g_windowAtMs = now ? now : 1;
+            const bool night = g_nightFn ? g_nightFn() : false;
+            const bool flights = g_flightsFn ? g_flightsFn() : false;
+            g_windowOpen = OtaSchedule::installWindowOpen(g_when, night, flights);
+        }
+        return g_windowOpen;
+    }
+
+    /** Called when nothing was asked for: the timer's check, and the installs the settings allow. */
+    void autoStep()
+    {
+        if (g_state != Idle || g_auto == OtaSchedule::AutoOff || !g_haveUrl || !g_selfTestOk)
+            return;
+        const uint32_t now = millis();
+        if (g_timer.due(now))
+        {
+            if (WiFi.status() != WL_CONNECTED)
+                g_timer.deferred(now);
+            else
+                runCheck(true);
+            return;
+        }
+        // Installs.  Never while the running image is still on probation (its predecessor is the
+        // rollback target), once per manifest (a failure waits for a new release or a button), and
+        // only inside the install window.
+        if (FirmwareUpdater::awaitingValidation() || WiFi.status() != WL_CONNECTED)
+            return;
+        if (g_haveUpdate && OtaSchedule::mayInstallFirmware(g_auto))
+        {
+            // Firmware first: the data files wait until it is in (or has failed once).
+            if (g_autoFwSeq != g_curSeq && windowOpenNow())
+            {
+                g_autoFwSeq = g_curSeq;
+                Log.printf("[ota] automatic install of build %u\n", (unsigned)g_fw.build);
+                doInstall();
+            }
+        }
+        else if (OtaDataJob::hasWork() && OtaSchedule::mayInstallData(g_auto))
+        {
+            if (g_autoDataSeq != g_curSeq && windowOpenNow())
+            {
+                g_autoDataSeq = g_curSeq;
+                Log.println("[ota] automatic install of data files");
+                doInstallData(true);
+            }
+        }
+    }
+
+    /** One line for the page about what the automatic part is waiting for, or "". */
+    void autoNote(char *out, size_t cap)
+    {
+        out[0] = '\0';
+        if (g_auto == OtaSchedule::AutoOff || !g_haveUrl || g_state != Idle)
+            return;
+        if (g_haveUpdate && OtaSchedule::mayInstallFirmware(g_auto))
+        {
+            if (FirmwareUpdater::awaitingValidation())
+                snprintf(out, cap, "build %u will install once the running image has proved itself", (unsigned)g_fw.build);
+            else if (g_autoFwSeq == g_curSeq && g_curSeq != 0)
+                snprintf(out, cap, "the automatic install of build %u did not finish; press Install to try again", (unsigned)g_fw.build);
+            else if (!g_windowOpen)
+                snprintf(out, cap, "build %u will install when the wall is quiet", (unsigned)g_fw.build);
+        }
+        else if (!(g_haveUpdate && OtaSchedule::mayInstallFirmware(g_auto)) && OtaDataJob::hasWork()
+                 && OtaSchedule::mayInstallData(g_auto))
+        {
+            if (FirmwareUpdater::awaitingValidation())
+                snprintf(out, cap, "data files will install once the running image has proved itself");
+            else if (g_autoDataSeq == g_curSeq && g_curSeq != 0)
+                snprintf(out, cap, "the automatic data install did not finish; press Update data files to try again");
+            else if (!g_windowOpen)
+                snprintf(out, cap, "data files will install when the wall is quiet");
+        }
+    }
+
     /** What happened to the last install?  Read once at boot. */
     void classifyBoot(Preferences &p)
     {
@@ -546,6 +747,10 @@ namespace OtaUpdater
         {
             g_storedSeq = p.getUInt("seq", 0);
             g_badBuild = p.getUInt("bad_build", 0);
+            g_auto = OtaSchedule::clampAuto(p.getUChar("auto", OtaSchedule::kDefaultAuto));
+            g_intervalH = OtaSchedule::clampInterval(p.getUShort("int_h", OtaSchedule::kDefaultIntervalHours));
+            g_when = OtaSchedule::clampWhen(p.getUChar("when", OtaSchedule::kDefaultWhen));
+            g_haveUrl = p.getString("url", "").length() > 0;
             setText(g_lastResult, sizeof g_lastResult, p.getString("res", "").c_str());
             setText(g_lastDetail, sizeof g_lastDetail, p.getString("det", "").c_str());
             classifyBoot(p);
@@ -558,6 +763,13 @@ namespace OtaUpdater
             p.end();
         }
         g_selfTestOk = selfTest();
+        // An image still on probation looks sooner: a verified manifest is what proves it (see main.cpp).
+        g_timer.start(millis(), FirmwareUpdater::awaitingValidation(), esp_random());
+        Log.printf("[ota] automatic updates: %s, every %u h, install %s; first check in %u s\n",
+                   g_auto == OtaSchedule::AutoOff ? "off" : g_auto == OtaSchedule::AutoCheck ? "check only"
+                   : g_auto == OtaSchedule::AutoData ? "data files" : "firmware and data files",
+                   (unsigned)g_intervalH, g_when == OtaSchedule::WhenAny ? "any time" : "when quiet",
+                   (unsigned)(g_timer.untilDue(millis()) / 1000));
         Log.printf("[ota] signature self-test %s; manifest seq floor %u%s%s\n", g_selfTestOk ? "passed" : "FAILED",
                    (unsigned)g_storedSeq, g_lastResult[0] ? "; last result: " : "", g_lastResult);
         if (g_lastResult[0])
@@ -590,10 +802,45 @@ namespace OtaUpdater
         else
             p.putString("url", u);
         p.end();
+        g_haveUrl = !u.isEmpty();
+        g_haveVal = false;
         g_haveUpdate = false;
         OtaDataJob::clear();
         g_checked = false;
         setText(g_checkMsg, sizeof g_checkMsg, "never checked");
+        return true;
+    }
+
+    void setViewerProbes(ProbeFn nightActive, ProbeFn flightsOnShow)
+    {
+        g_nightFn = nightActive;
+        g_flightsFn = flightsOnShow;
+    }
+
+    bool channelProved()
+    {
+        return g_channelProved;
+    }
+
+    bool setSettings(int autoMode, int intervalHours, int when)
+    {
+        if (autoMode < 0 || autoMode > OtaSchedule::kAutoMax || when < 0 || when > OtaSchedule::kWhenMax
+            || intervalHours < OtaSchedule::kMinIntervalHours || intervalHours > OtaSchedule::kMaxIntervalHours)
+            return false;
+        Preferences p;
+        if (!p.begin("ota", false))
+            return false;
+        p.putUChar("auto", (uint8_t)autoMode);
+        p.putUShort("int_h", (uint16_t)intervalHours);
+        p.putUChar("when", (uint8_t)when);
+        p.end();
+        const bool wasOff = g_auto == OtaSchedule::AutoOff;
+        g_auto = (uint8_t)autoMode;
+        g_intervalH = (uint16_t)intervalHours;
+        g_when = (uint8_t)when;
+        // Turned on just now: look soon, but not before the reply to the page has gone out.
+        if (wasOff && g_auto != OtaSchedule::AutoOff)
+            g_timer.deferred(millis(), 20 * OtaSchedule::kSecond);
         return true;
     }
 
@@ -652,11 +899,13 @@ namespace OtaUpdater
         }
         const uint8_t req = g_request.exchange(ReqNone);
         if (req == ReqCheck)
-            doCheck();
+            runCheck(false);
         else if (req == ReqInstall)
             doInstall();
         else if (req == ReqInstallData)
             doInstallData();
+        else
+            autoStep();
     }
 
     void fillSummary(JsonObject o)
@@ -679,6 +928,25 @@ namespace OtaUpdater
         o["check_message"] = g_checkMsg;
         if (g_checked)
             o["checked_ago_s"] = (millis() - g_checkedAtMs) / 1000;
+        o["auto"] = g_auto;
+        o["interval_h"] = g_intervalH;
+        o["when"] = g_when;
+        o["channel_proved"] = g_channelProved;
+        if (g_auto != OtaSchedule::AutoOff && g_haveUrl && g_selfTestOk)
+        {
+            o["next_check_s"] = g_timer.untilDue(millis()) / 1000;
+            if (g_timer.failures())
+                o["check_failures"] = g_timer.failures();
+        }
+        if (g_checked)
+        {
+            o["check_auto"] = g_checkWasPoll;
+            o["check_unchanged"] = g_checkUnchanged;
+        }
+        char note[120];
+        autoNote(note, sizeof note);
+        if (note[0])
+            o["auto_note"] = note;
         o["can_install"] = g_haveUpdate && g_state == Idle && !FirmwareUpdater::awaitingValidation();
         if (g_haveUpdate)
         {

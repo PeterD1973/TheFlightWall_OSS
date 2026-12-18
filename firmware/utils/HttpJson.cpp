@@ -264,9 +264,32 @@ HttpJsonResult HttpJson::attempt(const String &url, const HttpJsonOptions &opts,
         http.setUserAgent(opts.userAgent);
     if (opts.apiKey && opts.apiKey[0])
         http.addHeader("x-api-key", opts.apiKey);
+    // HTTPClient only keeps the response headers it is told to collect, and must be told
+    // before the request.
+    static const char *kCollect[] = {"ETag", "Last-Modified"};
+    if (opts.validatorsOut)
+    {
+        *opts.validatorsOut = HttpValidators();
+        http.collectHeaders(kCollect, 2);
+    }
 
     const int code = http.GET();
     _lastStatus = code;
+
+    if (opts.validatorsOut && (code == 200 || code == 304))
+    {
+        const String e = http.header("ETag"), m = http.header("Last-Modified");
+        if (e.length() < sizeof opts.validatorsOut->etag)
+            strcpy(opts.validatorsOut->etag, e.c_str());
+        if (m.length() < sizeof opts.validatorsOut->lastModified)
+            strcpy(opts.validatorsOut->lastModified, m.c_str());
+    }
+
+    if (code == 304)            // "unchanged since the validators you sent": a result, not a failure
+    {
+        http.end();
+        return HttpJsonResult::NotModified;
+    }
 
     if (code == 404)             // "not in this database" — expected, not an error
     {

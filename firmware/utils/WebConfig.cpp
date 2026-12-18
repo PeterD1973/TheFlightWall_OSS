@@ -256,6 +256,18 @@ void WebConfig::handlePostOta(WiFiClient &c, const Req &r)
         sendHttp(c, 200, "application/json", "{\"ok\":true}");
         return;
     }
+    if (in["settings"].is<JsonObject>())
+    {
+        JsonObjectConst st = in["settings"];
+        if (!OtaUpdater::setSettings(st["auto"] | -1, st["interval_h"] | -1, st["when"] | -1))
+        {
+            sendHttp(c, 400, "application/json",
+                     "{\"ok\":false,\"error\":\"choose a mode, an interval of 1 to 168 hours, and when to install\"}");
+            return;
+        }
+        sendHttp(c, 200, "application/json", "{\"ok\":true}");
+        return;
+    }
     const String action = in["action"] | "";
     bool ok = false;
     if (action == "check")
@@ -753,7 +765,7 @@ FW_TIMEZONE_LIST(FW_TZ_OPTION)
 "<div class=\"f\"><label>adsb.lol API key <small>(optional; blank = anonymous requests)</small></label>"
 "<input type=\"password\" id=\"adsblol_key\" autocomplete=\"new-password\" spellcheck=\"false\" placeholder=\"Blank = anonymous\"></div>"
 "<h2>Firmware updates</h2>"
-"<div class=\"f\"><small>Signed releases only: the wall checks a signature against a key built into the firmware, so a wrong or tampered file is refused. Updates are never installed on their own yet; press the buttons.</small></div>"
+"<div class=\"f\"><small>Signed releases only: the wall checks a signature against a key built into the firmware, so a wrong or tampered file is refused. The wall can check by itself and, if you allow it, install what it finds.</small></div>"
 "<div class=\"f\"><label>Update manifest address</label>"
 "<input id=\"ota_url\" autocomplete=\"off\" spellcheck=\"false\" placeholder=\"https://example.com/flightwall/manifest.json\"></div>"
 "<div class=\"acts\" style=\"margin-bottom:6px\">"
@@ -763,6 +775,21 @@ FW_TIMEZONE_LIST(FW_TZ_OPTION)
 "<button class=\"btn bs\" id=\"ota_data\" onclick=\"otaInstallData()\" disabled>Update data files</button>"
 "</div>"
 "<div class=\"f\"><small id=\"ota_msg\">Loading…</small></div>"
+"<div class=\"f\"><label>Automatic updates</label>"
+"<select id=\"ota_auto\">"
+"<option value=\"0\">Off: only when I press a button</option>"
+"<option value=\"1\">Check, and tell me here (installs nothing)</option>"
+"<option value=\"2\">Check, and install data files and logos</option>"
+"<option value=\"3\">Check, and install everything, firmware included</option>"
+"</select></div>"
+"<div class=\"f\"><label>Check every (hours, 1 to 168)</label>"
+"<input type=\"number\" min=\"1\" max=\"168\" step=\"1\" id=\"ota_int\"></div>"
+"<div class=\"f\"><label>Install</label>"
+"<select id=\"ota_when\">"
+"<option value=\"1\">Only when the wall is quiet (night window, or no flights on show)</option>"
+"<option value=\"0\">As soon as an update is found</option>"
+"</select></div>"
+"<div class=\"acts\" style=\"margin-bottom:6px\"><button class=\"btn\" onclick=\"otaSaveSettings()\">Save update settings</button></div>"
 "<div class=\"acts\">"
 "<button class=\"btn bs\" onclick=\"save()\">Save &amp; Apply</button>"
 "<button class=\"btn br\" onclick=\"rst()\">Reset defaults</button>"
@@ -862,15 +889,19 @@ FW_TIMEZONE_LIST(FW_TZ_OPTION)
 "function otaShow(d){"
 "otaLast=d;var m=document.getElementById('ota_msg'),b=document.getElementById('ota_install'),c=document.getElementById('ota_check');"
 "var u=document.getElementById('ota_url');if(document.activeElement!==u&&u.dataset.set!=='1'){u.value=d.url||'';u.dataset.set='1';}"
+"if(d.auto!==undefined&&document.activeElement.id!=='ota_auto'&&document.activeElement.id!=='ota_int'&&document.activeElement.id!=='ota_when'&&!document.body.dataset.otaSet){"
+"document.getElementById('ota_auto').value=d.auto;document.getElementById('ota_int').value=d.interval_h;document.getElementById('ota_when').value=d.when;document.body.dataset.otaSet='1';}"
 "var t='Running build '+d.running_build+'. ';"
 "if(!d.selftest)t+='SIGNATURE SELF-TEST FAILED: updates are disabled. ';"
 "if(d.state==='checking')t+='Checking…';"
 "else if(d.state==='downloading'&&d.progress_kind==='data')t+='Updating data files: '+d.progress_bytes+' of '+d.progress_total+' done…';"
 "else if(d.state==='downloading')t+='Downloading '+(d.progress_total?Math.round(100*d.progress_bytes/d.progress_total):0)+'%…';"
 "else if(d.state==='restarting')t+='Installed, restarting…';"
-"else{t+=d.check_message+(d.checked?' ('+d.checked_ago_s+' s ago)':'')+'.';}"
+"else{t+=d.check_message+(d.checked?' ('+otaAgo(d.checked_ago_s)+' ago'+(d.check_auto?', automatic':'')+(d.check_unchanged?', nothing new':'')+')':'')+'.';"
+"if(d.next_check_s!==undefined)t+=' Next automatic check in about '+otaAgo(d.next_check_s)+(d.check_failures?' (after '+d.check_failures+' failed '+(d.check_failures>1?'tries':'try')+')':'')+'.';}"
 "if(d.last_result)t+=' Last install: '+d.last_result+(d.last_detail?' — '+d.last_detail:'')+'.';"
 "if(d.note)t+=' '+d.note+'.';"
+"if(d.auto_note)t+=' '+d.auto_note.charAt(0).toUpperCase()+d.auto_note.slice(1)+'.';"
 "if(d.data&&d.data.notes&&d.data.notes.length)t+=' Not checked: '+d.data.notes.join('; ')+'.';"
 "m.textContent=t;"
 "b.disabled=!d.can_install;b.textContent=d.available?'Install build '+d.available.build:'Install update';"
@@ -880,6 +911,11 @@ FW_TIMEZONE_LIST(FW_TZ_OPTION)
 "if(d.state==='idle'&&otaT){clearInterval(otaT);otaT=null;}"
 "if(d.state==='restarting'){setTimeout(function(){location.reload();},20000);}"
 "}"
+"function otaAgo(s){if(s<90)return s+' s';if(s<5400)return Math.round(s/60)+' min';return (Math.round(s/360)/10)+' h';}"
+"function otaSaveSettings(){var h=parseInt(document.getElementById('ota_int').value,10);"
+"if(!(h>=1&&h<=168)){alert('Enter a number of hours from 1 to 168.');return;}"
+"fetch('/api/ota',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({settings:{auto:parseInt(document.getElementById('ota_auto').value,10),interval_h:h,when:parseInt(document.getElementById('ota_when').value,10)}})})"
+".then(function(r){return r.json();}).then(function(j){if(!j.ok)alert(j.error);else{document.body.dataset.otaSet='';otaPoll();}});}"
 "function otaPoll(){fetch('/api/ota').then(function(r){return r.json();}).then(otaShow).catch(function(){});}"
 "function otaDo(a){fetch('/api/ota',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:a})})"
 ".then(function(r){return r.json();}).then(function(j){if(!j.ok)alert(j.error||'Not possible right now');otaPoll();if(!otaT)otaT=setInterval(otaPoll,1500);});}"

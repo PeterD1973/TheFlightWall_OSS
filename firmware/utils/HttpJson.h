@@ -35,6 +35,8 @@ enum class HttpJsonResult : uint8_t
 {
     Ok,         // HTTP 200 and the body parsed
     NotFound,   // HTTP 404 — the source answered: it has no such entry
+    NotModified, // HTTP 304 — only ever seen when the request was conditional (it carried
+                // If-None-Match / If-Modified-Since); nothing was delivered
     Failed,     // anything else: transport error, other HTTP status, bad body,
                 // or the breaker is open.  Transient — worth retrying later.
 };
@@ -49,6 +51,14 @@ struct HttpHeader
 // Receives the response body in pieces, in order, as it arrives.  The chunk is only valid
 // for the duration of the call.
 typedef void (*HttpBodySink)(void *ctx, const uint8_t *data, size_t len);
+
+// The cache validators of a reply, for the next conditional request.  Empty = none sent.
+struct HttpValidators
+{
+    char etag[72]         = "";
+    char lastModified[40] = "";
+    bool any() const { return etag[0] || lastModified[0]; }
+};
 
 // Per-request settings.  The defaults suit the small enrichment lookups.
 struct HttpJsonOptions
@@ -84,6 +94,11 @@ struct HttpJsonOptions
     // so when a host round-robins across several servers and one is dead, retrying with
     // the cached address would hit the same dead server every time.  0 = no retry.
     uint8_t     connectRetries   = 0;
+
+    // When non-null, receives the ETag and Last-Modified of a 200 or 304 reply (cleared
+    // first; left empty when the server sent none).  Values too long for the buffers are
+    // dropped, not cut, so a validator is never sent back wrong.
+    HttpValidators *validatorsOut = nullptr;
 };
 
 class HttpJson
