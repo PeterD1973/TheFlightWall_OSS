@@ -478,6 +478,42 @@ Local first: add `GET /api/status` on the config server with the same fields
    the *right* reason (the reference's first tamper test passed for the wrong
    one); wrong-target; replayed older `seq`; power pulled mid-download; new image
    that cannot reach WiFi rolls back.
+   **Built 2026-12-17, hardware-tested 2026-12-18 (233 native tests pass):**
+   `core/OtaUpdater.{h,cpp}` + `utils/OtaManifest.h`. Manual only: the config page's
+   "Firmware updates" card has the manifest address, **Check now** and **Install**
+   (`GET/POST /api/ota`); polling is phase 4. Checks, in order: signature (mbedtls, primary
+   key then the backup slot in `OtaSigningKey.h`, which is empty until you make a second
+   key) -> format -> `seq` not below the NVS floor (a verified manifest raises it) -> this
+   board's entry (`NoTarget` if absent) -> `fw/` file name safe, hash/size well-formed,
+   fits the slot -> build newer (never downgrades) -> not a build already rolled back ->
+   `min_prev_build`. Install: image header must be 0xE9 + chip id 0 before the slot is
+   opened; streamed into the other slot while SHA-256 is computed; hash must equal the
+   signed one before `Update.end()` makes it bootable; refused while the running image is
+   still on probation (its predecessor is the rollback target). Remembers the attempted
+   build in NVS; at the next boot it records `installed`, or `rolled_back` (and then never
+   offers that build again; the attempt stays on record as `proving` until the new image has
+   proved itself, so a revert can be recognised by the old image). A boot-time self-test verifies a built-in known-good signature
+   and rejects a flipped bit and the real key, and disables updates if the mbedtls path is
+   broken (vector made by `tools/gen_ota_selftest.py`, checked independently with openssl).
+   Both results show in `/api/ota`, `/api/status` (`ota` summary) and the log.
+   Open: plain-HTTP manifests are not supported (the shared client is HTTPS-only);
+   no status reports yet (phase 5 device side); the data files and logos are phase 3.
+   **Wall test 2026-12-18** (throwaway key compiled in, local HTTPS host on the Mac,
+   builds 1000-1004 via a temporary build-number override; the wall was then cable-flashed
+   back to a normal build and its OTA state cleared). All passed: bad signature refused;
+   release with no image for this board refused; older build and same build refused;
+   replayed lower `seq` refused; tampered image (valid signature) downloaded in full and
+   refused on the SHA-256 mismatch with the old image untouched and no reboot; genuine update
+   installed, rebooted into the other slot and proved itself; new image reset before
+   proving was rolled back by the bootloader and recorded `rolled_back` with `bad_build`, then
+   not offered again; download interrupted by a board reset left the old image running and
+   a later genuine update installed cleanly. Found and fixed by the test: the new image used
+   to record `installed` at its first boot, so after a revert the old image had no record of
+   the attempt. Not tested: a physical power cut (a reset stood in for it), the first-boot
+   panic path, and a manifest host that is down for long. The test rig (key swap, build
+   override, HTTPS host, case builder) was throwaway and is not in the repo. NOTE for any
+   wall used in such a test: the anti-replay floor is stored in NVS and never goes down, so
+   clear it (or keep release `seq` above it) before pointing the wall at the real host.
 3. **Data files:** per-file update with temp/rename, format and `min_fw` rules,
    self-repair; then logos via `logos.idx`.
 4. **Polling + config UI:** interval, jitter, 304 handling, install window.

@@ -13,6 +13,8 @@ Routes:
   GET  /api/log?cursor=N  — log lines since sequence number N + next cursor
   GET  /api/status        — firmware build/version, image + rollback state, reset
                             reason, heap, WiFi RSSI, filesystem space (nothing private)
+  GET  /api/ota           — update state: manifest URL, last check, what is on offer
+  POST /api/ota           — {"action":"check"|"install"} or {"url":"https://.../manifest.json"}
 
 Usage:
   Call g_webConfig.begin() once after WiFi connects.
@@ -89,6 +91,8 @@ private:
     void handleGetLog(WiFiClient &c, const Req &r);
     void handleGetDisplay(WiFiClient &c);
     void handleGetStatus(WiFiClient &c);
+    void handleGetOta(WiFiClient &c);
+    void handlePostOta(WiFiClient &c, const Req &r);
 };
 
 extern WebConfig g_webConfig;

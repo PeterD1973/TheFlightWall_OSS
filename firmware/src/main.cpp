@@ -37,6 +37,7 @@ Configuration: UserConfiguration (location/filters/colors), TimingConfiguration 
 #include "utils/WifiProvisioner.h"
 #include "config/RuntimeConfig.h"
 #include "core/FirmwareUpdater.h"
+#include "core/OtaUpdater.h"
 #include "utils/ProvingWindow.h"
 
 // The Arduino loop task gets 8 KB of stack by default, and the deepest path through it is the
@@ -209,6 +210,7 @@ void setup()
     // Load config first so g_config is fully populated before any component reads it.
     // initialize() calls setBrightness8(g_config.display_brightness) — must be non-zero.
     loadConfig();
+    OtaUpdater::begin(g_http, [](const char *m) { g_display.displayMessage(String(m)); });
     applyTimezone();      // local time (clock screen, night mode, log timestamps) follows the saved zone
 
     g_display.initialize();
@@ -416,6 +418,9 @@ void loop()
     // Does not return unless there is nothing to go back to.
     if (unprovenImageExpired(g_unprovenImage, WiFi.status() == WL_CONNECTED, (uint32_t)millis()))
         FirmwareUpdater::rollBack();
+
+    // A check or install asked for from the config page.  Blocks while it runs.
+    OtaUpdater::service();
 
     // Use the local interval when tar1090 was the active source last cycle,
     // and the (slower) API interval when OpenSky was used as fallback.

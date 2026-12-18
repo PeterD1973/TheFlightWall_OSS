@@ -1,5 +1,6 @@
 #include "core/DeviceStatus.h"
 #include "core/FirmwareUpdater.h"
+#include "core/OtaUpdater.h"
 
 #include <Arduino.h>
 #include <LittleFS.h>
@@ -32,6 +33,8 @@ namespace DeviceStatus
         image["partition"] = FirmwareUpdater::runningPartition();
         image["state"]     = FirmwareUpdater::imageState();
         image["awaiting_validation"] = FirmwareUpdater::awaitingValidation();
+
+        OtaUpdater::fillSummary(out["ota"].to<JsonObject>());
 
         JsonObject boot = out["boot"].to<JsonObject>();
         boot["reset_reason"] = FirmwareUpdater::resetReason();

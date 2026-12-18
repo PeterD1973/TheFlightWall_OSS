@@ -11,6 +11,7 @@ WebServer library to avoid framework include-path issues.
 #include "config/RuntimeConfig.h"
 #include "core/NameFit.h"
 #include "core/DeviceStatus.h"
+#include "core/OtaUpdater.h"
 #include <ArduinoJson.h>
 #include <WiFi.h>
 #include <vector>
@@ -111,7 +112,7 @@ void WebConfig::loop()
 
     // Poll endpoints stay silent: /api/log is read once a second and would
     // otherwise feed itself, each line appearing in the next poll's response.
-    if (r.path != "/api/log" && r.path != "/api/display")
+    if (r.path != "/api/log" && r.path != "/api/display" && r.path != "/api/ota")
         Log.printf("WebConfig: %s %s from %s\n",
                    r.method.c_str(), r.path.c_str(), peer.toString().c_str());
 
@@ -146,6 +147,8 @@ void WebConfig::loop()
     else if (r.path == "/api/log"           && r.method == "GET")  handleGetLog(client, r);
     else if (r.path == "/api/display"       && r.method == "GET")  handleGetDisplay(client);
     else if (r.path == "/api/status"        && r.method == "GET")  handleGetStatus(client);
+    else if (r.path == "/api/ota"           && r.method == "GET")  handleGetOta(client);
+    else if (r.path == "/api/ota"           && r.method == "POST") handlePostOta(client, r);
     else sendHttp(client, 404, "text/plain", "Not found");
 
     client.flush();
@@ -221,6 +224,46 @@ void WebConfig::handleGetStatus(WiFiClient &c)
     String out;
     serializeJson(doc, out);
     sendHttp(c, 200, "application/json", out);
+}
+
+// Over-the-air updates (core/OtaUpdater.h).  The work itself runs on the loop task: a POST only
+// asks for it, and the page polls GET until `state` goes back to "idle".
+void WebConfig::handleGetOta(WiFiClient &c)
+{
+    JsonDocument doc;
+    OtaUpdater::fillStatus(doc.to<JsonObject>());
+    String out;
+    serializeJson(doc, out);
+    sendHttp(c, 200, "application/json", out);
+}
+
+void WebConfig::handlePostOta(WiFiClient &c, const Req &r)
+{
+    JsonDocument in;
+    if (deserializeJson(in, r.body) != DeserializationError::Ok || !in.is<JsonObject>())
+    {
+        sendHttp(c, 400, "application/json", "{\"ok\":false,\"error\":\"bad JSON\"}");
+        return;
+    }
+    if (in["url"].is<const char *>())
+    {
+        if (OtaUpdater::busy() || !OtaUpdater::setManifestUrl(String(in["url"].as<const char *>())))
+        {
+            sendHttp(c, 400, "application/json",
+                     "{\"ok\":false,\"error\":\"the address must start with https:// and name a file, e.g. https://example.com/flightwall/manifest.json\"}");
+            return;
+        }
+        sendHttp(c, 200, "application/json", "{\"ok\":true}");
+        return;
+    }
+    const String action = in["action"] | "";
+    bool ok = false;
+    if (action == "check")
+        ok = OtaUpdater::requestCheck();
+    else if (action == "install")
+        ok = OtaUpdater::requestInstall();
+    sendHttp(c, ok ? 200 : 409, "application/json",
+             ok ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"busy, or nothing to install: check first\"}");
 }
 
 void WebConfig::handleGetConfig(WiFiClient &c)
@@ -707,6 +750,16 @@ FW_TIMEZONE_LIST(FW_TZ_OPTION)
 "<input type=\"password\" id=\"aeroapi_key\" autocomplete=\"new-password\" placeholder=\"Not set\"></div>"
 "<div class=\"f\"><label>adsb.lol API key <small>(optional; blank = anonymous requests)</small></label>"
 "<input type=\"password\" id=\"adsblol_key\" autocomplete=\"new-password\" spellcheck=\"false\" placeholder=\"Blank = anonymous\"></div>"
+"<h2>Firmware updates</h2>"
+"<div class=\"f\"><small>Signed releases only: the wall checks a signature against a key built into the firmware, so a wrong or tampered file is refused. Updates are never installed on their own yet; press the buttons.</small></div>"
+"<div class=\"f\"><label>Update manifest address</label>"
+"<input id=\"ota_url\" autocomplete=\"off\" spellcheck=\"false\" placeholder=\"https://example.com/flightwall/manifest.json\"></div>"
+"<div class=\"acts\" style=\"margin-bottom:6px\">"
+"<button class=\"btn\" onclick=\"otaSaveUrl()\">Save address</button>"
+"<button class=\"btn\" id=\"ota_check\" onclick=\"otaDo('check')\">Check now</button>"
+"<button class=\"btn bs\" id=\"ota_install\" onclick=\"otaInstall()\" disabled>Install update</button>"
+"</div>"
+"<div class=\"f\"><small id=\"ota_msg\">Loading…</small></div>"
 "<div class=\"acts\">"
 "<button class=\"btn bs\" onclick=\"save()\">Save &amp; Apply</button>"
 "<button class=\"btn br\" onclick=\"rst()\">Reset defaults</button>"
@@ -802,6 +855,33 @@ FW_TIMEZONE_LIST(FW_TZ_OPTION)
 "fetch('/api/wifi/reset',{method:'POST'}).catch(function(){});"
 "document.getElementById('st').textContent='Credentials cleared — connect to FlightWall-Setup';"
 "}"
+"var otaT=null,otaLast=null;"
+"function otaShow(d){"
+"otaLast=d;var m=document.getElementById('ota_msg'),b=document.getElementById('ota_install'),c=document.getElementById('ota_check');"
+"var u=document.getElementById('ota_url');if(document.activeElement!==u&&u.dataset.set!=='1'){u.value=d.url||'';u.dataset.set='1';}"
+"var t='Running build '+d.running_build+'. ';"
+"if(!d.selftest)t+='SIGNATURE SELF-TEST FAILED: updates are disabled. ';"
+"if(d.state==='checking')t+='Checking…';"
+"else if(d.state==='downloading')t+='Downloading '+(d.progress_total?Math.round(100*d.progress_bytes/d.progress_total):0)+'%…';"
+"else if(d.state==='restarting')t+='Installed, restarting…';"
+"else{t+=d.check_message+(d.checked?' ('+d.checked_ago_s+' s ago)':'')+'.';}"
+"if(d.last_result)t+=' Last install: '+d.last_result+(d.last_detail?' — '+d.last_detail:'')+'.';"
+"if(d.note)t+=' '+d.note+'.';"
+"m.textContent=t;"
+"b.disabled=!d.can_install;b.textContent=d.available?'Install build '+d.available.build:'Install update';"
+"c.disabled=d.state!=='idle';"
+"if(d.state!=='idle'&&!otaT)otaT=setInterval(otaPoll,1500);"
+"if(d.state==='idle'&&otaT){clearInterval(otaT);otaT=null;}"
+"if(d.state==='restarting'){setTimeout(function(){location.reload();},20000);}"
+"}"
+"function otaPoll(){fetch('/api/ota').then(function(r){return r.json();}).then(otaShow).catch(function(){});}"
+"function otaDo(a){fetch('/api/ota',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:a})})"
+".then(function(r){return r.json();}).then(function(j){if(!j.ok)alert(j.error||'Not possible right now');otaPoll();if(!otaT)otaT=setInterval(otaPoll,1500);});}"
+"function otaInstall(){var a=otaLast&&otaLast.available;"
+"if(!confirm('Install build '+(a?a.build:'?')+'? The wall restarts when the download finishes. If the new build cannot get online it rolls back by itself.'))return;otaDo('install');}"
+"function otaSaveUrl(){var u=document.getElementById('ota_url').value.trim();"
+"fetch('/api/ota',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:u})})"
+".then(function(r){return r.json();}).then(function(j){if(!j.ok)alert(j.error);else otaPoll();});}"
 "function poll(){"
 "fetch('/api/log?cursor='+cur)"
 ".then(function(r){return r.json();})"
@@ -996,7 +1076,7 @@ FW_TIMEZONE_LIST(FW_TZ_OPTION)
 "}"
 "window.renderDotMatrix=renderDotMatrix;"
 "})();"
-"load();poll();pollDisplay();"
+"load();poll();pollDisplay();otaPoll();"
 "</script>"
 "</body>"
 "</html>";
