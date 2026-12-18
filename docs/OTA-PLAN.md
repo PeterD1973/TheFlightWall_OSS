@@ -516,6 +516,62 @@ Local first: add `GET /api/status` on the config server with the same fields
    clear it (or keep release `seq` above it) before pointing the wall at the real host.
 3. **Data files:** per-file update with temp/rename, format and `min_fw` rules,
    self-repair; then logos via `logos.idx`.
+   **Built 2026-12-18; 252 native tests pass; hardware-tested the same day (results at the end of this item):**
+   `utils/OtaData.h` (rules, native-tested), `core/OtaDataJob.{h,cpp}` (the work), a separate
+   **Update data files** button and `POST /api/ota {"action":"install_data"}`. Decisions made
+   while building it:
+   - *Out of date = the local file's SHA-256 differs from the signed one* (or the file is missing
+     or short). So `ver` is not stored in NVS: hashing the file also repairs a half-written
+     file after a power cut, and costs one read of ~230 KB per check. A release is the
+     authority: a different local file is replaced, including one put there by `uploadfs`.
+   - Only the five known tables (`aircraft`, `airlines`, `airports`, `iata`, `owners`) are taken,
+     and the local path is always `/<name>`: the manifest never chooses it. An unknown name is
+     ignored; a format this firmware cannot read, or `min_fw` above the running build, is left
+     alone with a note on the page.
+   - *Firmware goes first:* the data button is off while a firmware update is on offer or the
+     running image is still on probation (a rollback to older firmware must not meet newer
+     tables).
+   - *Replace by rename* when the filesystem has room for both copies (whole 4 KB blocks plus
+     8 KB spare); otherwise **verify first**: download once only to hash it, then delete the old
+     file and write the second download. The two big tables take this path today (60 KB free).
+     A power cut in that window leaves the table missing, which its store treats as disabled,
+     and the next update restores it. A table that could not fit even alone is refused untouched.
+   - *Logos* stay individual files. The signed index (6 KB, hash in the manifest) is diffed
+     against the hashes of the local `/logos/*.bin`; only differing ones are fetched, each
+     checked against its 128-bit prefix, written to a temp file and renamed. A new logo needs a
+     free block, so a full filesystem stops the job with a message and leaves the rest pending.
+     **Logos missing from the index are not deleted** (non-destructive; revisit if space matters).
+   - Work runs on the loop task a few seconds at a time (the display keeps being served); the
+     web task only reads a lock-protected snapshot. Installed tables are reloaded without a
+     reboot through each store's `initialize()`. The display may keep a logo it already
+     decoded until it is next evicted.
+   - **Wall test, 2026-12-18** (throwaway key, local HTTPS host, build 1100): identical data →
+     "up to date"; a changed table, a changed logo and a new logo installed and the stores
+     reloaded without a reboot (small table by temp+rename, `airports.bin`/`iata.bin` by verify
+     first, including with exactly the 8 KB spare left); a tampered table, a table shorter than
+     signed, a tampered logo and a 404 logo were each refused with the old file kept; a table with a
+     wrong magic or a header version different from the signed `fmt` refused after download; an
+     unsupported `fmt` and a `min_fw` above the running build left alone with a note; an
+     oversized table refused untouched; a full filesystem stopped the logo job cleanly (12–13
+     logos added, the rest pending); a firmware update on offer disables the data button; a reset
+     after the old table was deleted left it missing, and the next check showed "missing" and
+     restored it. **Three defects found only on hardware, all fixed:**
+     1. *fd 0.* Something in the HTTPS teardown calls `close(0)`; on this device stdin is
+        already closed, so LittleFS hands fd 0 to the next file opened, and the stray close
+        killed the file before our own `fclose`: the last block was never committed, the file
+        was truncated, and Arduino's `File::close()` hides the error. Fix: an empty placeholder
+        file opened first takes fd 0; tables are written with stdio so the `fflush`/`fclose`
+        results are checked; every written file is read back and hashed before it is trusted.
+        Any other code that holds a LittleFS file open across an HTTPS request has the same hazard.
+     2. *No C++ exceptions in this build:* a `std::string` that had to grow while a TLS session
+        held the heap threw `bad_alloc`, which aborts the device. Small downloads now go into a
+        buffer taken with `malloc` before the connection opens.
+     3. *TLS needs two 16 KB blocks at once;* the 2nd/3rd connection of a check sometimes failed
+        for want of memory. The logo index/logo fetch now drops the session and retries once.
+        The manifest and signature fetches in `OtaUpdater` do not retry yet (a failed check
+        is repeated by pressing Check again).
+     Not exercised: an interrupted *logo* write, the display showing a replaced logo, a real
+     (non-rig) host with HTTP/1.1 keep-alive over a long run.
 4. **Polling + config UI:** interval, jitter, 304 handling, install window.
 5. **PHP server app** (§6a), buildable in parallel with 2–4 since it only needs
    the manifest format: release verifier + upload, `report.php`, device and

@@ -11,6 +11,7 @@
 
 #include "config/OtaSigningKey.h"
 #include "core/FirmwareUpdater.h"
+#include "core/OtaDataJob.h"
 #include "core/OtaSelfTestVector.h"
 #include "utils/HttpJson.h"
 #include "utils/OtaManifest.h"
@@ -26,13 +27,14 @@ namespace
     constexpr uint32_t kDefaultSlotBytes = 0x170000; // partitions.csv
 
     enum State : uint8_t { Idle, Checking, Downloading, Restarting };
-    enum Request : uint8_t { ReqNone, ReqCheck, ReqInstall };
+    enum Request : uint8_t { ReqNone, ReqCheck, ReqInstall, ReqInstallData };
 
     HttpJson                    *g_http   = nullptr;
     OtaUpdater::NotifyFn         g_notify = nullptr;
     std::atomic<uint8_t>         g_state{Idle};
     std::atomic<uint8_t>         g_request{ReqNone};
     bool                         g_selfTestOk = false;
+    bool                         g_dataJob = false;   // a data install is running, a few seconds per service() call
     char                         g_userAgent[24] = "FlightWall";
 
     // Stored (NVS, namespace "ota")
@@ -43,7 +45,7 @@ namespace
     char     g_lastDetail[112] = "";
 
     // Last check
-    char          g_checkMsg[112] = "never checked";
+    char          g_checkMsg[200] = "never checked";
     uint32_t      g_checkedAtMs   = 0;
     bool          g_checked       = false;
     bool          g_haveUpdate    = false;
@@ -318,22 +320,46 @@ namespace
             saveU32("seq", g_storedSeq);
         }
 
-        char msg[112];
+        // The tables and logos are judged on their own: whatever the firmware verdict, as long as
+        // this is a genuine release that has an image entry for this board (or had one).
+        const bool dataOk = r.verdict == Ota::Verdict::Update || r.verdict == Ota::Verdict::UpToDate
+                         || r.verdict == Ota::Verdict::NotNewer || r.verdict == Ota::Verdict::TriedAndFailed
+                         || r.verdict == Ota::Verdict::NeedsStepping;
+        g_baseUrl = Ota::manifestBaseUrl(url.c_str());
+        if (dataOk && !g_baseUrl.empty())
+            OtaDataJob::check(*g_http, g_userAgent, g_baseUrl, manifest.data(), manifest.size(),
+                              FirmwareUpdater::runningBuild());
+        else
+            OtaDataJob::clear();
+        g_http->close();
+
+        char msg[200];
         if (r.verdict == Ota::Verdict::Update)
         {
             g_fw = r.fw;
             g_fwSeq = r.seq;
-            g_baseUrl = Ota::manifestBaseUrl(url.c_str());
             g_haveUpdate = !g_baseUrl.empty();
             snprintf(msg, sizeof msg, "build %u is available (this is build %u)", (unsigned)r.fw.build,
                      (unsigned)FirmwareUpdater::runningBuild());
         }
         else if (r.verdict == Ota::Verdict::UpToDate)
-            snprintf(msg, sizeof msg, "up to date (build %u)", (unsigned)FirmwareUpdater::runningBuild());
+            snprintf(msg, sizeof msg, "firmware is up to date (build %u)", (unsigned)FirmwareUpdater::runningBuild());
         else if (r.verdict == Ota::Verdict::TriedAndFailed)
             snprintf(msg, sizeof msg, "build %u was installed before and rolled back; waiting for a newer one", (unsigned)r.fw.build);
         else
             snprintf(msg, sizeof msg, "%s", Ota::verdictText(r.verdict));
+        if (dataOk)
+        {
+            const String d = OtaDataJob::summary();
+            const size_t used = strlen(msg);
+            if (!d.isEmpty())
+                snprintf(msg + used, sizeof msg - used, "; %s%s", d.c_str(),
+                         g_haveUpdate ? " (after the firmware update)" : "");
+            else if (OtaDataJob::noteCount() == 0)
+                snprintf(msg + used, sizeof msg - used, "; data files are up to date");
+            else
+                snprintf(msg + used, sizeof msg - used, "; some data files could not be judged (see below)");
+        }
         Log.printf("[ota] check: %s\n", msg);
         finishCheck(msg);
     }
@@ -343,6 +369,52 @@ namespace
         Log.printf("[ota] install failed: %s\n", why);
         saveResult("failed", why);
         g_haveUpdate = false;   // check again before trying again
+        g_state = Idle;
+    }
+
+    /** A data install that could not even start: say why, and leave the firmware offer alone. */
+    void failData(const char *why)
+    {
+        Log.printf("[ota] data install not started: %s\n", why);
+        saveResult("failed", why);
+        g_state = Idle;
+    }
+
+    void doInstallData()
+    {
+        if (!OtaDataJob::hasWork())
+            return failData("nothing to install: check first");
+        if (g_haveUpdate)
+            return failData("a firmware update is on offer; install that first, then the data files");
+        if (FirmwareUpdater::awaitingValidation())
+            return failData("the running image is still on probation; wait until it has proved itself");
+        if (!g_selfTestOk)
+            return failData("signature self-test failed");
+        if (WiFi.status() != WL_CONNECTED)
+            return failData("not connected to WiFi");
+        if (ESP.getMaxAllocHeap() < kMinHeapForTls)
+            return failData("not enough free memory for a secure connection right now");
+        if (!OtaDataJob::start())
+            return failData("nothing to install");
+        g_dataJob = true;
+        g_state = Downloading;
+        Log.println("[ota] data install started");
+        if (g_notify)
+            g_notify("Updating data");
+    }
+
+    void endDataJob()
+    {
+        g_dataJob = false;
+        saveResult(OtaDataJob::resultFailed() ? "failed" : "data", OtaDataJob::resultText().c_str());
+        const String left = OtaDataJob::summary();
+        char msg[200];
+        if (left.isEmpty())
+            snprintf(msg, sizeof msg, "data files are up to date");
+        else
+            snprintf(msg, sizeof msg, "%s still to do; press Update data files to try again", left.c_str());
+        setText(g_checkMsg, sizeof g_checkMsg, msg);
+        g_checkedAtMs = millis();
         g_state = Idle;
     }
 
@@ -462,8 +534,9 @@ namespace
 
 namespace OtaUpdater
 {
-    void begin(HttpJson &http, NotifyFn notify)
+    void begin(HttpJson &http, NotifyFn notify, OtaDataJob::ReloadFn reload)
     {
+        OtaDataJob::begin(reload);
         g_http = &http;
         g_notify = notify;
         snprintf(g_userAgent, sizeof g_userAgent, "FlightWall/%u", FirmwareUpdater::runningBuild());
@@ -518,6 +591,7 @@ namespace OtaUpdater
             p.putString("url", u);
         p.end();
         g_haveUpdate = false;
+        OtaDataJob::clear();
         g_checked = false;
         setText(g_checkMsg, sizeof g_checkMsg, "never checked");
         return true;
@@ -544,6 +618,14 @@ namespace OtaUpdater
         return g_request.compare_exchange_strong(none, ReqInstall);
     }
 
+    bool requestInstallData()
+    {
+        uint8_t none = ReqNone;
+        if (g_state != Idle || g_haveUpdate || !OtaDataJob::hasWork() || FirmwareUpdater::awaitingValidation())
+            return false;
+        return g_request.compare_exchange_strong(none, ReqInstallData);
+    }
+
     void service()
     {
         // The image installed last time has now proven itself: that is when it counts as installed.
@@ -561,11 +643,20 @@ namespace OtaUpdater
                 p.end();
             }
         }
+        if (g_dataJob)
+        {
+            // A few seconds at a time, so the display and the watchdog keep being served.
+            if (!OtaDataJob::step(*g_http, g_userAgent, g_baseUrl, 4000))
+                endDataJob();
+            return;
+        }
         const uint8_t req = g_request.exchange(ReqNone);
         if (req == ReqCheck)
             doCheck();
         else if (req == ReqInstall)
             doInstall();
+        else if (req == ReqInstallData)
+            doInstallData();
     }
 
     void fillSummary(JsonObject o)
@@ -596,7 +687,16 @@ namespace OtaUpdater
             a["version"] = g_fw.version;
             a["size"] = g_fw.size;
         }
-        if (g_state == Downloading)
+        o["can_install_data"] = OtaDataJob::hasWork() && g_state == Idle && !g_haveUpdate
+                                && !FirmwareUpdater::awaitingValidation();
+        OtaDataJob::fillStatus(o["data"].to<JsonObject>());
+        if (g_state == Downloading && g_dataJob)
+        {
+            o["progress_kind"] = "data";
+            o["progress_bytes"] = OtaDataJob::itemsDone();
+            o["progress_total"] = OtaDataJob::itemsTotal();
+        }
+        else if (g_state == Downloading)
         {
             o["progress_bytes"] = g_dlGot;
             o["progress_total"] = g_dlTotal;

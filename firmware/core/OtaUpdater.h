@@ -1,7 +1,8 @@
 /*
-Purpose: Over-the-air firmware updates from a signed release manifest.  Phase 2 of
-docs/OTA-PLAN.md: firmware only, started by hand from the config page ("Check now",
-"Install").  Polling on a timer, the data files and the logos come in later phases.
+Purpose: Over-the-air updates from a signed release manifest: the firmware (phase 2 of
+docs/OTA-PLAN.md) and, since phase 3, the lookup tables and logos (core/OtaDataJob.h).
+Started by hand from the config page ("Check now", "Install", "Update data files").
+Polling on a timer comes in a later phase.
 
 The chain of trust, in the order it is checked:
   1. manifest.json and manifest.sig are fetched over HTTPS (TLS is not what is trusted:
@@ -26,6 +27,7 @@ Pattern from chaim354/TheFlightWall_OSS (core/FirmwareUpdater.*).
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
+#include "core/OtaDataJob.h"
 
 class HttpJson;
 
@@ -38,8 +40,10 @@ namespace OtaUpdater
      * Load settings from NVS, work out what happened to the last install attempt
      * ("installed" / "rolled_back"), and run the signature self-test.  Call once from
      * setup(), after the proving state is known.  `http` is the shared HTTPS client.
+     * `reload` is called after a lookup table's file has been replaced, so its store can
+     * re-read the header.
      */
-    void begin(HttpJson &http, NotifyFn notify);
+    void begin(HttpJson &http, NotifyFn notify, OtaDataJob::ReloadFn reload);
 
     /** The manifest URL, or "" if none is set. */
     String manifestUrl();
@@ -51,6 +55,11 @@ namespace OtaUpdater
      *  if the last check did not find an update.  Both are carried out by service(). */
     bool requestCheck();
     bool requestInstall();
+
+    /** Ask for the tables and logos the last check found out of date.  False if busy, if
+     *  there is nothing to install, or while a firmware update is on offer or the running
+     *  image is still on probation (the firmware goes first, and data follows). */
+    bool requestInstallData();
 
     /** Do any requested work.  Blocks while it runs.  Call from loop(). */
     void service();

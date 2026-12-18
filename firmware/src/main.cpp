@@ -210,7 +210,17 @@ void setup()
     // Load config first so g_config is fully populated before any component reads it.
     // initialize() calls setBrightness8(g_config.display_brightness) — must be non-zero.
     loadConfig();
-    OtaUpdater::begin(g_http, [](const char *m) { g_display.displayMessage(String(m)); });
+    OtaUpdater::begin(
+        g_http, [](const char *m) { g_display.displayMessage(String(m)); },
+        // A lookup table's file was just replaced: its store re-reads the header.
+        [](const char *table) {
+            const String t = table;
+            if (t == "airports.bin")      g_airportNames.initialize();
+            else if (t == "iata.bin")     g_iataCodes.initialize();
+            else if (t == "airlines.bin") g_airlineNames.initialize();
+            else if (t == "aircraft.bin") g_aircraftTypes.initialize();
+            else if (t == "owners.bin")   g_owners.initialize();
+        });
     applyTimezone();      // local time (clock screen, night mode, log timestamps) follows the saved zone
 
     g_display.initialize();

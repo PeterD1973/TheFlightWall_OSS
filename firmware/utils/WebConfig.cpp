@@ -262,6 +262,8 @@ void WebConfig::handlePostOta(WiFiClient &c, const Req &r)
         ok = OtaUpdater::requestCheck();
     else if (action == "install")
         ok = OtaUpdater::requestInstall();
+    else if (action == "install_data")
+        ok = OtaUpdater::requestInstallData();
     sendHttp(c, ok ? 200 : 409, "application/json",
              ok ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"busy, or nothing to install: check first\"}");
 }
@@ -758,6 +760,7 @@ FW_TIMEZONE_LIST(FW_TZ_OPTION)
 "<button class=\"btn\" onclick=\"otaSaveUrl()\">Save address</button>"
 "<button class=\"btn\" id=\"ota_check\" onclick=\"otaDo('check')\">Check now</button>"
 "<button class=\"btn bs\" id=\"ota_install\" onclick=\"otaInstall()\" disabled>Install update</button>"
+"<button class=\"btn bs\" id=\"ota_data\" onclick=\"otaInstallData()\" disabled>Update data files</button>"
 "</div>"
 "<div class=\"f\"><small id=\"ota_msg\">Loading…</small></div>"
 "<div class=\"acts\">"
@@ -862,13 +865,16 @@ FW_TIMEZONE_LIST(FW_TZ_OPTION)
 "var t='Running build '+d.running_build+'. ';"
 "if(!d.selftest)t+='SIGNATURE SELF-TEST FAILED: updates are disabled. ';"
 "if(d.state==='checking')t+='Checking…';"
+"else if(d.state==='downloading'&&d.progress_kind==='data')t+='Updating data files: '+d.progress_bytes+' of '+d.progress_total+' done…';"
 "else if(d.state==='downloading')t+='Downloading '+(d.progress_total?Math.round(100*d.progress_bytes/d.progress_total):0)+'%…';"
 "else if(d.state==='restarting')t+='Installed, restarting…';"
 "else{t+=d.check_message+(d.checked?' ('+d.checked_ago_s+' s ago)':'')+'.';}"
 "if(d.last_result)t+=' Last install: '+d.last_result+(d.last_detail?' — '+d.last_detail:'')+'.';"
 "if(d.note)t+=' '+d.note+'.';"
+"if(d.data&&d.data.notes&&d.data.notes.length)t+=' Not checked: '+d.data.notes.join('; ')+'.';"
 "m.textContent=t;"
 "b.disabled=!d.can_install;b.textContent=d.available?'Install build '+d.available.build:'Install update';"
+"var db=document.getElementById('ota_data');db.disabled=!d.can_install_data;"
 "c.disabled=d.state!=='idle';"
 "if(d.state!=='idle'&&!otaT)otaT=setInterval(otaPoll,1500);"
 "if(d.state==='idle'&&otaT){clearInterval(otaT);otaT=null;}"
@@ -879,6 +885,8 @@ FW_TIMEZONE_LIST(FW_TZ_OPTION)
 ".then(function(r){return r.json();}).then(function(j){if(!j.ok)alert(j.error||'Not possible right now');otaPoll();if(!otaT)otaT=setInterval(otaPoll,1500);});}"
 "function otaInstall(){var a=otaLast&&otaLast.available;"
 "if(!confirm('Install build '+(a?a.build:'?')+'? The wall restarts when the download finishes. If the new build cannot get online it rolls back by itself.'))return;otaDo('install');}"
+"function otaInstallData(){var x=otaLast&&otaLast.data,n=x&&x.tables?x.tables.length:0,l=x?(x.logos_new||0)+(x.logos_changed||0):0;"
+"if(!confirm('Update '+n+' data file(s) and '+l+' logo(s)? The wall keeps showing flights meanwhile; a table is briefly unavailable while it is replaced.'))return;otaDo('install_data');}"
 "function otaSaveUrl(){var u=document.getElementById('ota_url').value.trim();"
 "fetch('/api/ota',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:u})})"
 ".then(function(r){return r.json();}).then(function(j){if(!j.ok)alert(j.error);else otaPoll();});}"
