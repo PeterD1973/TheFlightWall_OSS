@@ -42,6 +42,7 @@ namespace
     std::vector<PendingAsset> g_assets;
     std::vector<PendingLogo>  g_logos;
     std::vector<std::string>  g_notes;
+    std::vector<OtaDataJob::Version> g_offered;     // every table the last check could judge, with the signed version
     uint32_t                  g_logosTotal = 0;     // in the index
     Ota::LogoSet              g_logoSet;
     bool                      g_haveLogoSet = false;
@@ -459,6 +460,7 @@ namespace OtaDataJob
         g_assets.clear();
         g_logos.clear();
         g_notes.clear();
+        g_offered.clear();
         g_logosTotal = 0;
         g_haveLogoSet = false;
     }
@@ -472,11 +474,13 @@ namespace OtaDataJob
         std::vector<PendingAsset> assets;
         std::vector<PendingLogo>  logos;
         std::vector<std::string>  notes = offer.notes;
+        std::vector<OtaDataJob::Version> offered;
         Ota::LogoSet              logoSet;
         uint32_t                  logosTotal = 0;
 
         for (const Ota::Asset &a : offer.assets)
         {
+            offered.push_back({a.spec->name, a.ver});
             const String path = String("/") + a.spec->name;
             uint8_t have[32];
             uint32_t size = 0;
@@ -525,6 +529,7 @@ namespace OtaDataJob
         g_assets.swap(assets);
         g_logos.swap(logos);
         g_notes.swap(notes);
+        g_offered.swap(offered);
         g_logoSet = logoSet;
         g_haveLogoSet = logosTotal > 0;
         g_logosTotal = logosTotal;
@@ -541,6 +546,30 @@ namespace OtaDataJob
         if (!g_logos.empty())
             s += (s.isEmpty() ? "" : " and ") + String((unsigned)g_logos.size()) + (g_logos.size() == 1 ? " logo" : " logos");
         return s + " out of date";
+    }
+
+    void versions(std::vector<Version> &out, bool &haveLogos, uint32_t &logosVer)
+    {
+        std::lock_guard<std::mutex> lock(g_mu);
+        out.clear();
+        for (const Version &v : g_offered)
+        {
+            bool behind = false;
+            for (const PendingAsset &p : g_assets)
+                if (v.name == p.a.spec->name && !p.done)
+                    behind = true;
+            out.push_back({v.name, behind ? 0u : v.ver});
+        }
+        haveLogos = g_haveLogoSet;
+        logosVer = 0;
+        if (g_haveLogoSet)
+        {
+            bool behind = false;
+            for (const PendingLogo &l : g_logos)
+                if (!l.done)
+                    behind = true;
+            logosVer = behind ? 0 : g_logoSet.ver;
+        }
     }
 
     bool hasWork()

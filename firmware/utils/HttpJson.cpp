@@ -273,7 +273,14 @@ HttpJsonResult HttpJson::attempt(const String &url, const HttpJsonOptions &opts,
         http.collectHeaders(kCollect, 2);
     }
 
-    const int code = http.GET();
+    int code;
+    if (opts.postBody)
+    {
+        http.addHeader("Content-Type", "application/json");
+        code = http.POST(const_cast<uint8_t *>(opts.postBody), opts.postLen);
+    }
+    else
+        code = http.GET();
     _lastStatus = code;
 
     if (opts.validatorsOut && (code == 200 || code == 304))

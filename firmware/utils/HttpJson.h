@@ -99,6 +99,11 @@ struct HttpJsonOptions
     // first; left empty when the server sent none).  Values too long for the buffers are
     // dropped, not cut, so a validator is never sent back wrong.
     HttpValidators *validatorsOut = nullptr;
+
+    // When non-null the request is a POST of these bytes (Content-Type: application/json), not a
+    // GET.  Must outlive the call.  Used for the wall's status report (core/OtaReporter).
+    const uint8_t *postBody = nullptr;
+    size_t         postLen  = 0;
 };
 
 class HttpJson

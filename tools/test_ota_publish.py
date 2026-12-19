@@ -11,9 +11,13 @@ import io
 import json
 import os
 import shutil
+import socket
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
+import unittest.mock
 import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -347,6 +351,182 @@ class Verification(Base):
         pub = self.slurp_abs(self.pub)
         self.assertTrue(op.verify_signature(pub, mb, sig))
         self.assertFalse(op.verify_signature(pub, mb + b" ", sig))
+
+
+# --------------------------------------------------------------------------- upload
+
+PHP = os.environ.get("FLIGHTWALL_PHP") or shutil.which("php")
+SERVER_SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "server")
+PASSWORD = "correct horse battery"
+
+
+class AdminUrl(unittest.TestCase):
+    def test_https_is_required_except_on_loopback(self):
+        with self.assertRaises(op.PublishError):
+            op.admin_base("http://example.com/flightwall/admin/")
+        self.assertEqual(op.admin_base("http://127.0.0.1:8080/admin/"), "http://127.0.0.1:8080/admin/")
+        self.assertEqual(op.admin_base("http://localhost/"), "http://localhost/admin/")
+
+    def test_the_folder_url_gets_admin_appended(self):
+        self.assertEqual(op.admin_base("https://example.com/flightwall"), "https://example.com/flightwall/admin/")
+        self.assertEqual(op.admin_base("https://example.com/flightwall/admin"), "https://example.com/flightwall/admin/")
+
+    def test_odd_urls_are_refused(self):
+        for bad in ("ftp://example.com/", "example.com", "https://user:pw@example.com/", "https://example.com/?a=b", ""):
+            with self.assertRaises(op.PublishError, msg=bad):
+                op.admin_base(bad)
+
+    def test_curl_config_values_are_quoted(self):
+        self.assertEqual(op._conf('a"b\\c'), '"a\\"b\\\\c"')
+        with self.assertRaises(op.PublishError):
+            op._conf("two\nlines")
+
+
+@unittest.skipUnless(PHP and shutil.which("curl"), "needs php and curl (set FLIGHTWALL_PHP to a php binary)")
+class Upload(Base):
+    """Drives the real PHP admin site, on PHP's built-in web server, with throwaway keys."""
+
+    def setUp(self):
+        super().setUp()
+        self.app = os.path.join(self.tmp, "app")
+        self.live = os.path.join(self.app, "live")
+        os.makedirs(self.live)
+        shutil.copytree(os.path.join(SERVER_SRC, "src"), os.path.join(self.app, "src"))
+        hashed = subprocess.run([PHP, "-n", "-r", f"echo password_hash({PASSWORD!r}, PASSWORD_DEFAULT);"],
+                                capture_output=True, text=True, check=True).stdout
+        with open(os.path.join(self.app, "config.php"), "w") as f:
+            f.write("<?php return [" + ",".join([
+                f"'live_dir' => {self.live!r}", f"'admin_hash' => {hashed!r}", "'allow_http' => true",
+                f"'public_key_pem' => file_get_contents({self.pub!r})", "'report_key' => 'k3y-for-tests'"]) + "];")
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+        s.close()
+        env = dict(os.environ, FLIGHTWALL_APP=self.app)
+        self.proc = subprocess.Popen([PHP, "-n", "-d", "extension_dir=", "-S", f"127.0.0.1:{port}",
+                                      "-t", os.path.join(SERVER_SRC, "public")], env=env,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(self.stop)
+        for _ in range(100):
+            try:
+                socket.create_connection(("127.0.0.1", port), 0.2).close()
+                break
+            except OSError:
+                time.sleep(0.05)
+        self.url = f"http://127.0.0.1:{port}/admin/"
+        self.env = unittest.mock.patch.dict(os.environ, {"FLIGHTWALL_ADMIN_PASSWORD": PASSWORD})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        rc, _, err = self.release()
+        self.assertEqual(rc, 0, err)
+        self.zip = os.path.join(self.out, "flightwall-release-0001.zip")
+
+    def stop(self):
+        self.proc.terminate()
+        self.proc.wait(10)
+
+    def upload(self, *extra, zip_path=None):
+        return quiet(op.main, ["upload", zip_path or self.zip, "--server", self.url, *extra])
+
+    def live_seq(self):
+        p = os.path.join(self.live, "manifest.json")
+        if not os.path.isfile(p):
+            return None
+        with open(p) as f:
+            return json.load(f)["seq"]
+
+    def test_upload_and_publish_makes_the_release_live(self):
+        rc, out, err = self.upload("--yes")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("Published release 1", out)
+        self.assertIn("Firmware esp32dev", out)
+        self.assertEqual(self.live_seq(), 1)
+        self.assertTrue(os.path.isfile(os.path.join(self.live, "manifest.sig")))
+
+    def test_declining_leaves_it_staged_and_not_live(self):
+        with unittest.mock.patch("builtins.input", return_value="n"), \
+                unittest.mock.patch.object(sys.stdin, "isatty", return_value=True):
+            rc, out, _ = self.upload()
+        self.assertEqual(rc, 1)
+        self.assertIn("Not published", out)
+        self.assertIsNone(self.live_seq())
+
+    def test_answering_yes_publishes(self):
+        with unittest.mock.patch("builtins.input", return_value="y"), \
+                unittest.mock.patch.object(sys.stdin, "isatty", return_value=True):
+            rc, out, err = self.upload()
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.live_seq(), 1)
+
+    def test_with_no_terminal_and_no_yes_it_does_not_publish(self):
+        with unittest.mock.patch.object(sys.stdin, "isatty", return_value=False):
+            rc, out, _ = self.upload()
+        self.assertEqual(rc, 1)
+        self.assertIsNone(self.live_seq())
+
+    def test_a_wrong_password_is_reported(self):
+        with unittest.mock.patch.dict(os.environ, {"FLIGHTWALL_ADMIN_PASSWORD": "wrong"}):
+            rc, out, err = self.upload("--yes")
+        self.assertEqual(rc, 2)
+        self.assertIn("sign-in", err)
+        self.assertIsNone(self.live_seq())
+
+    def test_a_release_signed_by_another_key_is_rejected_by_the_server(self):
+        other = os.path.join(self.tmp, "other", "key.pem")
+        self.assertEqual(quiet(op.main, ["--key", other, "keygen"])[0], 0)
+        out2 = os.path.join(self.tmp, "releases2")
+        rc, _, err = quiet(op.main, ["--key", other, "release", "--root", self.root, "--config", CONFIG,
+                                     "--out", out2, "--prev", "none"])
+        self.assertEqual(rc, 0, err)
+        rc, out, _ = self.upload("--yes", zip_path=os.path.join(out2, "flightwall-release-0001.zip"))
+        self.assertEqual(rc, 1)
+        self.assertIn("did NOT accept", out)
+        self.assertIsNone(self.live_seq())
+
+    def test_publishing_the_same_sequence_twice_is_refused(self):
+        self.assertEqual(self.upload("--yes")[0], 0)
+        rc, out, _ = self.upload("--yes")
+        self.assertEqual(rc, 1)
+        self.assertNotIn("Published release", out)
+        self.assertEqual(self.live_seq(), 1)
+
+    def test_a_second_release_goes_live_after_the_first(self):
+        self.assertEqual(self.upload("--yes")[0], 0)
+        self.write_data("airports.bin", b"FWAP" + bytes([2]) + b"changed airports")
+        rc, _, err = self.release()
+        self.assertEqual(rc, 0, err)
+        rc, out, err = self.upload("--yes", zip_path=os.path.join(self.out, "flightwall-release-0002.zip"))
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.live_seq(), 2)
+
+    def test_release_with_upload_builds_then_publishes(self):
+        self.write_data("airlines.bin", b"FWAL" + bytes([2]) + b"changed airlines")
+        rc, out, err = quiet(op.main, self.args("--upload", self.url, "--yes"))
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("Published release 2", out)  # the server shows the seq the zip was signed with
+        self.assertEqual(self.live_seq(), 2)
+
+    def test_the_password_never_appears_on_a_command_line(self):
+        seen = []
+        real = subprocess.run
+
+        def spy(cmd, *a, **kw):
+            seen.append(list(cmd))
+            return real(cmd, *a, **kw)
+
+        with unittest.mock.patch.object(op.subprocess, "run", spy):
+            rc, out, err = self.upload("--yes")
+        self.assertEqual(rc, 0, out + err)
+        curls = [c for c in seen if c and c[0] == "curl"]
+        self.assertTrue(curls)
+        for c in curls:
+            self.assertEqual(c, ["curl", "--config", "-"])
+        self.assertNotIn(PASSWORD, out + err)
+
+    def test_a_missing_zip_is_a_clear_error(self):
+        rc, _, err = self.upload("--yes", zip_path=os.path.join(self.tmp, "nope.zip"))
+        self.assertEqual(rc, 2)
+        self.assertIn("no such file", err)
 
 
 if __name__ == "__main__":

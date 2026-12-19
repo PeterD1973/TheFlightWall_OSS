@@ -13,6 +13,7 @@
 #include "core/FirmwareUpdater.h"
 #include "core/OtaBuf.h"
 #include "core/OtaDataJob.h"
+#include "core/OtaReporter.h"
 #include "core/OtaSelfTestVector.h"
 #include "utils/HttpJson.h"
 #include "utils/OtaManifest.h"
@@ -54,6 +55,7 @@ namespace
     uint16_t g_intervalH = OtaSchedule::kDefaultIntervalHours;
     uint8_t  g_when      = OtaSchedule::kDefaultWhen;
     bool     g_haveUrl   = false;                   // cached: service() runs every 10 ms, NVS is slow
+    std::string g_reportBase;                       // the manifest's folder, where report.php lives
     OtaSchedule::Timer g_timer;
     OtaUpdater::ProbeFn g_nightFn   = nullptr;      // is the night window on?
     OtaUpdater::ProbeFn g_flightsFn = nullptr;      // is a flight on show?
@@ -96,6 +98,15 @@ namespace
     void setText(char *dst, size_t cap, const char *src)
     {
         snprintf(dst, cap, "%s", src ? src : "");
+    }
+
+    OtaReporter::OtaInfo reportInfo()
+    {
+        OtaReporter::OtaInfo i;
+        i.seq = g_storedSeq;
+        i.result = g_lastResult;
+        i.error = g_lastDetail;
+        return i;
     }
 
     uint32_t slotBytes()
@@ -456,6 +467,7 @@ namespace
     {
         Log.printf("[ota] install failed: %s\n", why);
         saveResult("failed", why);
+        OtaReporter::push("failed", why);
         g_haveUpdate = false;   // check again before trying again
         g_state = Idle;
     }
@@ -465,6 +477,7 @@ namespace
     {
         Log.printf("[ota] data install not started: %s\n", why);
         saveResult("failed", why);
+        OtaReporter::push("failed", why);
         g_state = Idle;
     }
 
@@ -499,6 +512,7 @@ namespace
     {
         g_dataJob = false;
         saveResult(OtaDataJob::resultFailed() ? "failed" : "data", OtaDataJob::resultText().c_str());
+        OtaReporter::push(OtaDataJob::resultFailed() ? "failed" : "asset_installed", OtaDataJob::resultText().c_str());
         const String left = OtaDataJob::summary();
         char msg[200];
         if (left.isEmpty())
@@ -533,6 +547,13 @@ namespace
         g_state = Downloading;
         g_dlGot = 0;
         g_dlTotal = g_fw.size;
+        {
+            // Best effort and short: tell the server before the restart that follows a good install.
+            char what[40];
+            snprintf(what, sizeof what, "build %u", (unsigned)g_fw.build);
+            OtaReporter::push("update_started", what);
+            OtaReporter::flush(*g_http, g_userAgent, g_reportBase, reportInfo());
+        }
         Log.printf("[ota] installing build %u (%u bytes) from %s%s\n", (unsigned)g_fw.build, (unsigned)g_fw.size,
                    g_baseUrl.c_str(), g_fw.file.c_str());
         if (g_notify)
@@ -607,6 +628,10 @@ namespace
         case Outcome::Failed:      if (poll) g_timer.failed(now, g_intervalH, rnd); break;
         case Outcome::Unavailable: if (poll) g_timer.deferred(now); break;
         }
+        if (g_outcome == Outcome::Verified)
+            OtaReporter::push("poll", g_haveUpdate ? "update available" : OtaDataJob::hasWork() ? "data files behind" : "up to date");
+        else if (g_outcome == Outcome::Failed && strncmp(g_checkMsg, "REFUSED", 7) == 0)
+            OtaReporter::push("failed", "manifest signature does not verify");
         if (poll && g_outcome == Outcome::Failed)
             Log.printf("[ota] automatic check failed (%u in a row); next try in %u min\n", (unsigned)g_timer.failures(),
                        (unsigned)(g_timer.untilDue(now) / OtaSchedule::kMinute));
@@ -716,6 +741,7 @@ namespace
             }
             snprintf(detail, sizeof detail, "now running build %u", (unsigned)running);
             saveResult("installed", detail);
+            OtaReporter::push("installed", detail);
         }
         else if (running < attBuild)
         {
@@ -726,6 +752,7 @@ namespace
             snprintf(detail, sizeof detail, "build %u did not prove itself and was rolled back to build %u",
                      (unsigned)attBuild, (unsigned)running);
             saveResult("rolled_back", detail);
+            OtaReporter::push("rolled_back", detail);
         }
         // running > attempted: someone flashed a newer image over a cable since; nothing to say.
         p.remove("att_build");
@@ -740,6 +767,7 @@ namespace OtaUpdater
         OtaDataJob::begin(reload);
         g_http = &http;
         g_notify = notify;
+        OtaReporter::begin(FirmwareUpdater::resetReason());   // before classifyBoot, which queues lifecycle events
         snprintf(g_userAgent, sizeof g_userAgent, "FlightWall/%u", FirmwareUpdater::runningBuild());
 
         Preferences p;
@@ -750,7 +778,11 @@ namespace OtaUpdater
             g_auto = OtaSchedule::clampAuto(p.getUChar("auto", OtaSchedule::kDefaultAuto));
             g_intervalH = OtaSchedule::clampInterval(p.getUShort("int_h", OtaSchedule::kDefaultIntervalHours));
             g_when = OtaSchedule::clampWhen(p.getUChar("when", OtaSchedule::kDefaultWhen));
-            g_haveUrl = p.getString("url", "").length() > 0;
+            {
+                const String u = p.getString("url", "");
+                g_haveUrl = u.length() > 0;
+                g_reportBase = Ota::manifestBaseUrl(u.c_str());
+            }
             setText(g_lastResult, sizeof g_lastResult, p.getString("res", "").c_str());
             setText(g_lastDetail, sizeof g_lastDetail, p.getString("det", "").c_str());
             classifyBoot(p);
@@ -803,6 +835,7 @@ namespace OtaUpdater
             p.putString("url", u);
         p.end();
         g_haveUrl = !u.isEmpty();
+        g_reportBase = Ota::manifestBaseUrl(u.c_str());
         g_haveVal = false;
         g_haveUpdate = false;
         OtaDataJob::clear();
@@ -882,6 +915,7 @@ namespace OtaUpdater
             char detail[112];
             snprintf(detail, sizeof detail, "now running build %u", (unsigned)FirmwareUpdater::runningBuild());
             saveResult("installed", detail);
+            OtaReporter::push("installed", detail);
             Preferences p;
             if (p.begin("ota", false))
             {
@@ -906,6 +940,9 @@ namespace OtaUpdater
             doInstallData();
         else
             autoStep();
+        // Status reports go last and only when nothing else is running.
+        if (g_state == Idle && g_request == ReqNone)
+            OtaReporter::service(*g_http, g_userAgent, g_reportBase, reportInfo());
     }
 
     void fillSummary(JsonObject o)
@@ -928,6 +965,7 @@ namespace OtaUpdater
         o["check_message"] = g_checkMsg;
         if (g_checked)
             o["checked_ago_s"] = (millis() - g_checkedAtMs) / 1000;
+        OtaReporter::fillStatus(o["report"].to<JsonObject>());
         o["auto"] = g_auto;
         o["interval_h"] = g_intervalH;
         o["when"] = g_when;

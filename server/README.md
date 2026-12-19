@@ -55,7 +55,9 @@ cd firmware && ~/.platformio/penv/bin/pio run -e esp32dev      # builds the imag
 cd .. && python3 tools/ota_publish.py release                  # signs locally; writes dist/ota/releases/NNNN/ and a .zip
 ```
 
-Then either **Upload** the zip on the admin page, or copy it into `flightwall-app/var/incoming/` (SFTP / File Manager) and
+Then either let the tool do it (`python3 tools/ota_publish.py upload dist/ota/releases/flightwall-release-NNNN.zip --server
+https://www.daleynet.co.uk/flightwall/admin/`, or `release --upload <url>`; it signs in, uploads, shows what the server
+verified and asks before publishing), or **Upload** the zip on the admin page, or copy it into `flightwall-app/var/incoming/` (SFTP / File Manager) and
 press **Check** next to it. The next screen shows what the release contains and whether it verifies. **Publish** makes it live.
 Nothing changes until then, and a rejected release leaves nothing behind.
 

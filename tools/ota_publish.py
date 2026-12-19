@@ -6,6 +6,7 @@ Build, sign and verify a FlightWall OTA release.   See docs/OTA-PLAN.md sections
   ota_publish.py pubkey                 print the public half (goes into the firmware)
   ota_publish.py release                build + sign + self-verify a release, and zip it
   ota_publish.py verify RELEASE         check a release folder or zip against a public key
+  ota_publish.py upload ZIP --server URL   upload a zip to the admin site, show the check, publish on a yes
 
 THE TRUST MODEL, IN ONE PARAGRAPH. A release is a folder holding a manifest.json
 and the files it names. manifest.sig is an ECDSA P-256 signature (made with
@@ -27,12 +28,20 @@ one on every release. The previous manifest is the highest-seq release already i
 and verified). Use --prev <site url> when building from a machine that has no
 history.
 
-Only needs Python 3 and the `openssl` command (LibreSSL on macOS is fine).
+UPLOAD. `upload` (or `release --upload URL`) drives the same admin pages a browser would: sign in,
+upload the zip, read the server's own verification, and press Publish only on your yes (or --yes).
+The admin password comes from $FLIGHTWALL_ADMIN_PASSWORD or a prompt, and is handed to `curl` on its
+standard input, so it never appears in a process list or a file. HTTPS only (loopback may use http, for tests).
+It never sees the signing key; the server re-verifies everything against the public key it holds.
+
+Only needs Python 3, the `openssl` command (LibreSSL on macOS is fine) and `curl` for --upload.
 """
 import argparse
 import base64
 import datetime
+import getpass
 import hashlib
+import html
 import json
 import os
 import re
@@ -41,6 +50,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 import zipfile
 
 FORMAT = 1
@@ -427,7 +437,12 @@ def cmd_release(args):
         print(f"  firmware {t}: build {e['build']}, {e['size']} bytes")
     print(f"  folder: {rel_dir}")
     print(f"  zip:    {zip_path} ({os.path.getsize(zip_path)} bytes)")
-    print("\nUpload the zip on the admin page, review the verification, then press Publish.")
+    if getattr(args, "upload", None):
+        print()
+        return cmd_upload_zip(zip_path, args.upload, yes=args.yes)
+    print("\nUpload the zip on the admin page (or: ota_publish.py upload ZIP --server URL), "
+          "review the verification, then press Publish.")
+    return 0
 
 
 # --------------------------------------------------------------------------- verifying
@@ -543,6 +558,189 @@ def cmd_verify(args):
     return 0
 
 
+# --------------------------------------------------------------------------- uploading
+
+LOOPBACK = ("localhost", "127.0.0.1", "::1", "[::1]")
+
+
+def admin_base(server):
+    """Normalise the admin URL: https only (loopback may use http, for tests); ends in /admin/."""
+    u = urllib.parse.urlsplit(server.strip())
+    host = (u.hostname or "").lower()
+    if u.scheme not in ("http", "https") or not host:
+        raise PublishError(f"--server must be a web address like https://example.com/flightwall/admin/ (got {server!r})")
+    if u.scheme == "http" and host not in LOOPBACK:
+        raise PublishError("the admin site is HTTPS only; refusing to send a password over plain http")
+    if u.username or u.password or u.query or u.fragment:
+        raise PublishError("--server must not contain a user name, password, query or fragment")
+    path = u.path if u.path.endswith("/") else u.path + "/"
+    if not path.endswith("/admin/"):
+        path += "admin/"
+    return urllib.parse.urlunsplit((u.scheme, u.netloc, path, "", ""))
+
+
+def _conf(value):
+    """Quote a value for a curl config file."""
+    if any(ord(c) < 32 for c in value):
+        raise PublishError("a value contains a control character")
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+class Admin:
+    """A signed-in admin session, driven through curl (python3 here has no CA bundle, curl does).
+
+    Every request's options go to curl on standard input, so the password never reaches argv."""
+
+    def __init__(self, base, tmp):
+        self.base = base
+        self.jar = os.path.join(tmp, "cookies")
+        self.tmp = tmp
+        self.n = 0
+
+    def request(self, url, fields=None, zip_path=None):
+        """One request, redirects NOT followed. Returns (status, location, body_text)."""
+        self.n += 1
+        body = os.path.join(self.tmp, f"body{self.n}")
+        hdr = os.path.join(self.tmp, f"hdr{self.n}")
+        conf = ["silent", "show-error", 'max-time = "300"', 'proto = "=http,https"',
+                f"url = {_conf(url)}", f"output = {_conf(body)}", f"dump-header = {_conf(hdr)}",
+                f"cookie = {_conf(self.jar)}", f"cookie-jar = {_conf(self.jar)}",
+                'user-agent = "flightwall-ota-publish"']
+        for k, v in (fields or {}).items():
+            conf.append(f"form-string = {_conf(k + '=' + v)}")
+        if zip_path:
+            conf.append(f"form = {_conf('zip=@' + zip_path + ';type=application/zip;filename=release.zip')}")
+        try:
+            r = subprocess.run(["curl", "--config", "-"], input="\n".join(conf) + "\n",
+                               capture_output=True, text=True, timeout=330)
+        except FileNotFoundError:
+            raise PublishError("curl is not installed")
+        except subprocess.TimeoutExpired:
+            raise PublishError("the server did not answer in time")
+        if r.returncode != 0:
+            raise PublishError("could not reach the server: " + (r.stderr.strip().splitlines() or ["curl failed"])[-1])
+        with open(hdr, errors="replace") as f:
+            head = f.read()
+        blocks = [b for b in re.split(r"\r?\n\r?\n", head) if b.strip().startswith("HTTP/")]
+        lines = (blocks[-1] if blocks else "").splitlines()
+        status = int(lines[0].split()[1]) if lines and len(lines[0].split()) > 1 else 0
+        loc = next((ln.split(":", 1)[1].strip() for ln in lines if ln.lower().startswith("location:")), None)
+        with open(body, "rb") as f:
+            text = f.read().decode("utf-8", "replace")
+        os.unlink(body)
+        return status, loc, text
+
+    def follow(self, status, loc, text, url):
+        """Follow redirects by hand (303 -> GET), and only within this site."""
+        for _ in range(5):
+            if status not in (301, 302, 303, 307, 308) or not loc:
+                break
+            nxt = urllib.parse.urljoin(url, loc)
+            if urllib.parse.urlsplit(nxt).netloc != urllib.parse.urlsplit(self.base).netloc:
+                raise PublishError("the server redirected somewhere else; stopping")
+            url = nxt
+            status, loc, text = self.request(url)
+        return status, text, url
+
+    def login(self, password):
+        status, loc, text = self.request(self.base, {"act": "login", "password": password})
+        if status != 303:
+            m = re.search(r'<p class="bad">(.*?)</p>', text, re.S)
+            if status == 200 and m:
+                raise PublishError("sign-in refused: " + _plain(m.group(1)))
+            raise PublishError(f"sign-in failed (HTTP {status}); is --server the admin address?")
+
+    def upload_page(self, token=None):
+        url = self.base + "?p=upload" + ("&t=" + urllib.parse.quote(token) if token else "")
+        status, loc, text = self.request(url)
+        if status != 200:
+            raise PublishError(f"the upload page answered HTTP {status}")
+        return text, url
+
+
+def _plain(fragment):
+    return html.unescape(re.sub(r"<[^>]+>", " ", fragment)).replace("\xa0", " ").strip()
+
+
+def _csrf(text):
+    m = re.search(r'name="csrf" value="([0-9A-Za-z]+)"', text)
+    if not m:
+        raise PublishError("could not find the form token on the page (not signed in?)")
+    return m.group(1)
+
+
+def _flash(text):
+    m = re.search(r'<div class="box flash">(.*?)</div>', text, re.S)
+    return _plain(m.group(1)) if m else ""
+
+
+def _problems(text):
+    return [_plain(x) for x in re.findall(r"<li>(.*?)</li>", text, re.S)]
+
+
+def cmd_upload_zip(zip_path, server, yes=False, password=None, ask=None):
+    """Sign in, upload, show the server's verification, publish on a yes. Returns an exit code."""
+    base = admin_base(server)
+    if not os.path.isfile(zip_path):
+        raise PublishError(f"{zip_path}: no such file")
+    if password is None:
+        password = os.environ.get("FLIGHTWALL_ADMIN_PASSWORD")
+    if not password:
+        if not sys.stdin.isatty():
+            raise PublishError("set FLIGHTWALL_ADMIN_PASSWORD (there is no terminal to ask on)")
+        password = getpass.getpass("Admin password: ")
+    tmp = tempfile.mkdtemp()
+    os.chmod(tmp, 0o700)
+    try:
+        sess = Admin(base, tmp)
+        print(f"signing in at {base}")
+        sess.login(password)
+        password = None
+        page, _ = sess.upload_page()
+        csrf = _csrf(page)
+        staged = os.path.join(tmp, "release.zip")
+        shutil.copyfile(zip_path, staged)
+        print(f"uploading {os.path.basename(zip_path)} ({os.path.getsize(zip_path)} bytes)")
+        status, loc, text = sess.request(base + "?p=upload", {"act": "upload", "csrf": csrf}, staged)
+        status, text, url = sess.follow(status, loc, text, base + "?p=upload")
+        if status == 403:
+            raise PublishError("the server refused the form (expired token?)")
+        m = re.search(r'name="token" value="([0-9A-Za-z]+)"', text)
+        ready = "Ready to publish" in text
+        if not m or not ready:
+            print("The server did NOT accept this release; nothing was changed.")
+            note = _flash(text)
+            if note:
+                print("  " + note)
+            for p in _problems(text):
+                print("  -", p)
+            return 1
+        token = m.group(1)
+        print("The server verified the release:")
+        for ln in re.findall(r"<tr><th>(.*?)</th><td>(.*?)</td></tr>", text, re.S):
+            print(f"  {_plain(ln[0]):<22} {_plain(ln[1])}")
+        if not yes:
+            ask = ask or (lambda q: sys.stdin.isatty() and input(q).strip().lower() in ("y", "yes"))
+            if not ask("Publish it now? [y/N] "):
+                print(f"Not published. It stays staged on the server: {url}")
+                return 1
+        csrf = _csrf(text)
+        status, loc, text = sess.request(base, {"act": "publish", "csrf": csrf, "token": token})
+        status, text, url = sess.follow(status, loc, text, base)
+        note = _flash(text)
+        if note.startswith("Published release"):
+            print(note)
+            return 0
+        print("NOT published." + (" " + note if note else ""))
+        return 1
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def cmd_upload(args):
+    return cmd_upload_zip(args.zip, args.server, yes=args.yes)
+
+
 # --------------------------------------------------------------------------- main
 
 def main(argv=None):
@@ -564,6 +762,14 @@ def main(argv=None):
                    help="oldest build allowed to update straight to this firmware")
     r.add_argument("--allow-dirty", action="store_true", help="tests only")
     r.add_argument("--force", action="store_true", help="publish even if nothing changed")
+    r.add_argument("--upload", metavar="URL", default=None,
+                   help="then upload the zip to this admin site and offer to publish it")
+    r.add_argument("--yes", action="store_true", help="with --upload: publish without asking")
+
+    u = sub.add_parser("upload", help="upload a release zip to the admin site and publish it")
+    u.add_argument("zip")
+    u.add_argument("--server", required=True, help="the site, e.g. https://www.example.com/flightwall/admin/")
+    u.add_argument("--yes", action="store_true", help="publish without asking")
 
     v = sub.add_parser("verify", help="verify a release folder or zip")
     v.add_argument("release")
@@ -576,7 +782,9 @@ def main(argv=None):
         elif args.cmd == "pubkey":
             cmd_pubkey(args)
         elif args.cmd == "release":
-            cmd_release(args)
+            return cmd_release(args)
+        elif args.cmd == "upload":
+            return cmd_upload(args)
         else:
             return cmd_verify(args)
     except PublishError as e:

@@ -25,6 +25,7 @@ never read while its file is being replaced.
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <string>
+#include <vector>
 
 class HttpJson;
 
@@ -46,6 +47,16 @@ namespace OtaDataJob
 
     /** One line for the check message: "2 data files and 5 logos are out of date", or "". */
     String summary();
+
+    /** For the status report: each table the last check could judge with the version this wall is on
+     *  (the signed one when its file matches, 0 when it is behind), and the logo set's version
+     *  (0 when any logo is behind).  Nothing is reported for what has not been checked. */
+    struct Version
+    {
+        std::string name;
+        uint32_t    ver;
+    };
+    void versions(std::vector<Version> &out, bool &haveLogos, uint32_t &logosVer);
 
     /** True if the last check found something to install. */
     bool hasWork();

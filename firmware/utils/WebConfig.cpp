@@ -11,6 +11,7 @@ WebServer library to avoid framework include-path issues.
 #include "config/RuntimeConfig.h"
 #include "core/NameFit.h"
 #include "core/DeviceStatus.h"
+#include "core/OtaReporter.h"
 #include "core/OtaUpdater.h"
 #include <ArduinoJson.h>
 #include <WiFi.h>
@@ -251,6 +252,17 @@ void WebConfig::handlePostOta(WiFiClient &c, const Req &r)
         {
             sendHttp(c, 400, "application/json",
                      "{\"ok\":false,\"error\":\"the address must start with https:// and name a file, e.g. https://example.com/flightwall/manifest.json\"}");
+            return;
+        }
+        sendHttp(c, 200, "application/json", "{\"ok\":true}");
+        return;
+    }
+    if (in["report_key"].is<const char *>())
+    {
+        if (!OtaReporter::setKey(String(in["report_key"].as<const char *>())))
+        {
+            sendHttp(c, 400, "application/json",
+                     "{\"ok\":false,\"error\":\"the key must be 8 to 64 characters with no spaces (copy it from the server's setup page)\"}");
             return;
         }
         sendHttp(c, 200, "application/json", "{\"ok\":true}");
@@ -790,6 +802,12 @@ FW_TIMEZONE_LIST(FW_TZ_OPTION)
 "<option value=\"0\">As soon as an update is found</option>"
 "</select></div>"
 "<div class=\"acts\" style=\"margin-bottom:6px\"><button class=\"btn\" onclick=\"otaSaveSettings()\">Save update settings</button></div>"
+"<div class=\"f\"><label>Status report key <small>(optional; lets the update server show this wall)</small></label>"
+"<input type=\"password\" id=\"ota_rkey\" autocomplete=\"new-password\" spellcheck=\"false\" placeholder=\"Not set\"></div>"
+"<div class=\"acts\" style=\"margin-bottom:6px\">"
+"<button class=\"btn\" onclick=\"otaSaveKey()\">Save key</button>"
+"<button class=\"btn br\" onclick=\"otaRemoveKey()\">Remove key</button></div>"
+"<div class=\"f\"><small id=\"ota_rpt\">&nbsp;</small></div>"
 "<div class=\"acts\">"
 "<button class=\"btn bs\" onclick=\"save()\">Save &amp; Apply</button>"
 "<button class=\"btn br\" onclick=\"rst()\">Reset defaults</button>"
@@ -904,6 +922,7 @@ FW_TIMEZONE_LIST(FW_TZ_OPTION)
 "if(d.auto_note)t+=' '+d.auto_note.charAt(0).toUpperCase()+d.auto_note.slice(1)+'.';"
 "if(d.data&&d.data.notes&&d.data.notes.length)t+=' Not checked: '+d.data.notes.join('; ')+'.';"
 "m.textContent=t;"
+"var rp=document.getElementById('ota_rpt'),r=d.report;if(r){rp.textContent=r.enabled?('Status reports are on. This wall is '+r.device_id+'. '+r.status+(r.last_ok_ago_s!==undefined?' (last sent '+otaAgo(r.last_ok_ago_s)+' ago)':'')+(r.queued?', '+r.queued+' waiting':'')+'.'):('Status reports are off. This wall will call itself '+r.device_id+' when you set a key.');}"
 "b.disabled=!d.can_install;b.textContent=d.available?'Install build '+d.available.build:'Install update';"
 "var db=document.getElementById('ota_data');db.disabled=!d.can_install_data;"
 "c.disabled=d.state!=='idle';"
@@ -911,6 +930,10 @@ FW_TIMEZONE_LIST(FW_TZ_OPTION)
 "if(d.state==='idle'&&otaT){clearInterval(otaT);otaT=null;}"
 "if(d.state==='restarting'){setTimeout(function(){location.reload();},20000);}"
 "}"
+"function otaKeyPost(k){fetch('/api/ota',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({report_key:k})})"
+".then(function(r){return r.json();}).then(function(j){if(!j.ok)alert(j.error);else{document.getElementById('ota_rkey').value='';otaPoll();}});}"
+"function otaSaveKey(){var k=document.getElementById('ota_rkey').value.trim();if(!k){alert('Type the key first, or press Remove key.');return;}otaKeyPost(k);}"
+"function otaRemoveKey(){if(confirm('Stop sending status reports and forget the key?'))otaKeyPost('');}"
 "function otaAgo(s){if(s<90)return s+' s';if(s<5400)return Math.round(s/60)+' min';return (Math.round(s/360)/10)+' h';}"
 "function otaSaveSettings(){var h=parseInt(document.getElementById('ota_int').value,10);"
 "if(!(h>=1&&h<=168)){alert('Enter a number of hours from 1 to 168.');return;}"

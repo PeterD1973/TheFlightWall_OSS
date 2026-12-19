@@ -662,13 +662,68 @@ Local first: add `GET /api/status` on the config server with the same fields
    - The `events` table in the sketch became one `checkins` table with an `event`
      column; a wall's current state lives on its `devices` row.
    - Not built: pruning of old release files from the host; per-wall report keys;
-     any push to the walls (they poll); `ota_publish.py --upload`.
+     any push to the walls (they poll).
    - Report wire format is fixed in `server/src/Report.php`; the firmware reporter
      (phase 2/4) must match it: `id` 16–32 hex, `X-Sig` hex HMAC-SHA256, 4 KB cap,
      events `poll|boot|update_started|installed|asset_installed|failed|rolled_back`.
+   **Device side and `--upload` built 2026-12-18, hardware-tested 2026-12-19 against a local copy of the real
+   PHP server** (301 native tests pass, the ESP32 image builds at 87.4% of a slot; results in `OTA-RUNBOOK.md` section 8):
+   - `utils/OtaReport.h` (pure, 27 native tests): the JSON body and the outbox. The body is
+     `{id, event, detail?, fw, image, boot, heap, wifi, fs, assets, logos, ota}` with integers only
+     and never more than 4096 bytes (assets are dropped first when it is tight). Privacy: it holds no
+     WiFi name, address, location, flight data or key. `id` is 32 random hex characters made once
+     and kept in NVS, not the MAC.
+   - The outbox holds six reports, sends one per 6 s at most, coalesces polls, and retries a failure
+     after 60 s doubling to 15 min. A routine event is dropped after six failures; `installed` and
+     `rolled_back` are never dropped and are also stored in NVS (`pev`/`pdet`) until the server has
+     them, so a reboot cannot lose them.
+   - `core/OtaReporter.{h,cpp}`: the report key (8-64 characters) and device id in NVS namespace `ota`
+     (`rkey`, `devid`); HMAC-SHA256 with mbedtls into the `X-Sig` header; POST to `report.php` in the
+     manifest's folder through `HttpJson` (now with a `postBody` option), 5 s connect and 8 s total
+     timeout. **Off until a key is saved**: no key, no events queued, no requests. A 401 stops
+     sending until a new key is saved; 403 backs off; 400/413 drop that report; 429, 5xx and
+     transport errors back off; low heap (< 45 KB largest block) or no WiFi waits 30 s. A report
+     never delays an update, and `update_started` is flushed once just before the reboot.
+   - Events sent: `boot` (once, after a key is set), `poll` after each verified manifest check
+     (detail "update available" / "data files behind" / "up to date"), `update_started`, `installed`,
+     `asset_installed`, `rolled_back`, and `failed` (an install or data failure, or a manifest whose
+     signature did not verify). `OtaDataJob::versions()` gives the signed version of each table
+     that matches the local file, 0 for one that is behind, and the logo-set version.
+   - The body was cross-checked against the real PHP `Report::clean` (a full 474-byte `failed` event
+     and a bare `boot`; every field accepted, none dropped). The HMAC itself was not (the device
+     uses mbedtls).
+   - Config page: key field with Save and Remove, the device id, status and queue length;
+     `POST /api/ota {"report_key": "..."}` (empty removes it). `/api/ota` shows a `report` object.
+   - `tools/ota_publish.py upload ZIP --server URL` (and `release --upload URL`): signs in to the
+     admin site, uploads, reads the server's own verification, publishes on a yes (or `--yes`). It
+     drives `curl` with the options on stdin, so the password (`$FLIGHTWALL_ADMIN_PASSWORD` or a
+     prompt) never appears on a command line; plain http is refused except for localhost. Tested
+     against the real PHP admin on PHP's built-in server (11 tests: publish, decline, wrong password,
+     wrong-key release rejected, same `seq` twice, a second release, `release --upload`, no password in argv).
+   - **Wall test, 2026-12-19** (throwaway key; PHP built-in server with the real `report.php` and admin
+     code behind a Python TLS front; builds 2000 and 2003 via the build override; releases published
+     with `ota_publish.py upload`). Passed: reports accepted with the device's HMAC and shown on the Devices
+     page; a wrong key gave one 401, a clear message and silence until a new key; a 503 outage retried at
+     +62 s and +120 s with the rest of the wall unaffected; `poll` / `update_started` (40 s before the reboot) /
+     `boot` / `installed` / `poll` for a real install; `rolled_back` for an image that restarts before proving
+     itself, kept through a hard reset while the server was unreachable and delivered afterwards;
+     stack headroom unchanged (4,956 B); the config page's key controls clicked in a browser.
+   - **Rig mistakes (not firmware faults):** the cable upload rebuilt without the build override (wall on
+     118, which made release 1 a genuine update); a crash hook set to fire at 20 s never rolled back
+     because the flight-fetch proof marks an image valid within ~9 s, leaving a valid image in a restart
+     loop (recovered by writing the 2000 image into app0 over the cable); the hook now fires on the first loop pass.
+   - **Seen, not fixed:** one stretch of ~6 minutes in which no TLS session could be opened (flight feeds
+     too; largest block 32 KB, a session needs two 16.8 KB blocks), before any report was due. Not
+     reproduced in 15 minutes from a fresh boot. Not A/B-tested against the pre-reporting firmware.
+   - Still to prove: the real host, the real key and the first real release (runbook section 8).
 6. **Docs + first real release**, then bootstrap: a one-off cable flash is
    required to get the first OTA-capable image onto the wall (and per
    `reflashing-trips-the-wifi-rescue-hatch`, expect the setup portal after it).
+   **Written 2026-12-18: [`OTA-RUNBOOK.md`](OTA-RUNBOOK.md)** (host setup, bootstrap flash, wall settings,
+   the release routine, recovery table, the checklist of what is not yet proven). **The first real
+   release is not made**: it needs the real signing key, which stays with you. A rehearsal with a
+   throwaway key (`keygen`, `release --allow-dirty`, `verify`; 172 logos, five tables and a 1.3 MB
+   firmware made a 1.07 MB zip) ran clean, and the runbook's commands are the ones that were run.
 
 ## 8. Open questions
 
