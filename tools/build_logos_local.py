@@ -111,6 +111,7 @@ AIRLINE_LIST = [
     ("NBT", "N0", "Norse Atlantic Airways"),
     ("NOZ", "DY", "Norwegian Air Shuttle"),
     ("OAL", "OA", "Olympic Air"),
+    ("OCN", "4Y", "Discover Airlines"),
     ("PGT", "PC", "Pegasus Airlines"),
     ("RUK", "FR", "Ryanair UK"),
     ("RYR", "FR", "Ryanair"),
