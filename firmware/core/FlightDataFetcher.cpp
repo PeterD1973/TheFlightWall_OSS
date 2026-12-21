@@ -19,6 +19,7 @@ number that are displayable.
 */
 #include <algorithm>
 #include "core/FlightDataFetcher.h"
+#include "core/CacheCap.h"
 #include "config/RuntimeConfig.h"
 #include "core/AircraftClassifier.h"
 #include "core/FlightFilter.h"
@@ -313,6 +314,7 @@ size_t FlightDataFetcher::fetchFlights(std::vector<StateVector> &outStates,
             // Cache hit — reuse static enrichment data (logos are NOT cached,
             // see below — they are reloaded from LittleFS on every cycle)
             info = it->second.info;
+            it->second.lastSeenMs = nowMs;   // still overhead: keep it when the cache is full
             Log.printf("FlightDataFetcher: [%u/%u] cache hit for %s\n",
                        stateIdx, totalStates, s.callsign.c_str());
         }
@@ -418,6 +420,8 @@ size_t FlightDataFetcher::fetchFlights(std::vector<StateVector> &outStates,
                 CachedFlightEntry entry;
                 entry.info     = info;       // airline_logo_rgb565 is empty here — good
                 entry.expiryMs = nowMs + ttlMs;
+                entry.lastSeenMs = nowMs;
+                CacheCap::makeRoom(_flightCache, s.callsign, kMaxFlightCache, nowMs);
                 _flightCache[s.callsign] = entry;
             }
             else

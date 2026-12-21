@@ -598,31 +598,60 @@ void WebConfig::handleGetLog(WiFiClient &c, const Req &r)
     String cv = qparam(r.query, "cursor");
     if (cv.length()) cursor = (uint32_t)cv.toInt();
 
-    std::vector<String> lines;
-    uint32_t nextCursor = 0;
-    Log.getLines(cursor, lines, nextCursor);
+    // Streamed one line at a time from fixed stack buffers.  The old version copied up
+    // to 150 Strings and built the whole reply in one ~12 KB block, once a second for
+    // every open config page, which is exactly the allocation TLS needs to find free.
+    // No Content-Length: the connection closes after the reply (as everywhere here).
+    c.print("HTTP/1.1 200 OK\r\n"
+            "Content-Type: application/json\r\n"
+            "Cache-Control: no-store\r\n"
+            "Connection: close\r\n\r\n"
+            "{\"lines\":[");
 
-    // Build JSON manually — avoids large ArduinoJson allocation for log dumps
-    String json;
-    json.reserve(lines.size() * 80 + 32);
-    json = "{\"cursor\":";
-    json += String(nextCursor);
-    json += ",\"lines\":[";
-    for (size_t i = 0; i < lines.size(); ++i)
+    char line[LogRing::kMaxLine + 1];
+    char out[640];              // worst case: every char escaped (2x) plus quotes/comma
+    size_t o = 0;
+    size_t len = 0;
+    uint32_t seq = 0;
+    uint32_t next = cursor;
+    bool any = false;
+    bool first = true;
+
+    while (Log.readLine(next, line, sizeof line, len, seq))
     {
-        if (i) json += ',';
-        json += '"';
-        for (char ch : lines[i])
+        next = seq + 1;
+        any = true;
+        if (o + 2 * len + 4 > sizeof out)
         {
-            if      (ch == '"')  json += "\\\"";
-            else if (ch == '\\') json += "\\\\";
-            else if (ch == '\r') { /* skip */ }
-            else                 json += ch;
+            c.write((const uint8_t *)out, o);
+            o = 0;
         }
-        json += '"';
+        if (!first) out[o++] = ',';
+        first = false;
+        out[o++] = '"';
+        for (size_t i = 0; i < len; ++i)
+        {
+            const char ch = line[i];
+            if      (ch == '"')  { out[o++] = '\\'; out[o++] = '"'; }
+            else if (ch == '\\') { out[o++] = '\\'; out[o++] = '\\'; }
+            else if (ch == '\r') { /* skip */ }
+            else if ((unsigned char)ch < 0x20) { out[o++] = ' '; }   // keep the JSON valid
+            else                 out[o++] = ch;
+        }
+        out[o++] = '"';
     }
-    json += "]}";
-    sendHttp(c, 200, "application/json", json);
+
+    // Nothing sent: report where the log is now, which also resets a cursor the page
+    // kept across a reboot.
+    if (!any) next = Log.nextSeq();
+
+    if (o + 32 > sizeof out)    // room for the closing bracket, key and a 10-digit number
+    {
+        c.write((const uint8_t *)out, o);
+        o = 0;
+    }
+    o += snprintf(out + o, sizeof out - o, "],\"cursor\":%u}", (unsigned)next);
+    c.write((const uint8_t *)out, o);
 }
 
 // ---------------------------------------------------------------------------

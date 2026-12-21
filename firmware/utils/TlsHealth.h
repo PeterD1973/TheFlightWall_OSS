@@ -21,8 +21,34 @@ namespace TlsHealth
 
     void recordAllocFailure();
 
+    // How many TLS connects have failed for want of memory since boot.
+    uint32_t allocFailures();
+
     // True when a TLS connect failed for lack of memory within the last `ms`.
     bool allocFailedWithin(uint32_t ms);
+
+    // The heap a TLS session can actually use: the 8-bit-addressable heap.  ESP.getFreeHeap() and
+    // ESP.getMaxAllocHeap() also count memory that is only word-addressable, which no TLS or
+    // string allocation can touch, so they read 100 KB free and a 45 KB block while TLS is failing
+    // for want of 17 KB.  `lowWater` is the least free this heap has ever been.
+    struct Heap8
+    {
+        uint32_t free;
+        uint32_t largest;
+        uint32_t blocks;
+        uint32_t lowWater;
+    };
+    Heap8 heap8();
+
+    // How many 16.8 KB record buffers can be allocated right now (a session needs 2).  Allocates
+    // and frees them at once, so it costs microseconds and changes nothing.
+    uint8_t sessionsFit();
+
+    // Polls sessionsFit() every 50 ms for up to `maxMs` and returns true as soon as `needed`
+    // record buffers fit.  The largest free block moves by 10+ KB within seconds as other tasks
+    // allocate and free, so a connect that failed for want of memory can find room a moment
+    // later.  Blocks the calling task, as the failed connect it follows already did.
+    bool waitForSessions(uint8_t needed, uint32_t maxMs);
 
     // One line: free bytes, largest block, free-block count, and how many 16.8 KB
     // buffers can be allocated right now (a TLS session needs two).  The probe

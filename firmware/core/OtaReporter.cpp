@@ -1,3 +1,4 @@
+#include "utils/TlsHealth.h"
 #include "core/OtaReporter.h"
 
 #include <LittleFS.h>
@@ -18,7 +19,6 @@ extern TaskHandle_t loopTaskHandle;   // the Arduino loop task, for its stack hi
 namespace
 {
     constexpr size_t   kBodyBuf = 1536;          // a real body is 300-700 bytes; taken before the TLS session
-    constexpr uint32_t kMinHeapForTls = 45000;   // as for the checks: the session needs two 16.8 KB blocks
     constexpr uint32_t kNoMemoryRetryMs = 30000;
 
     std::mutex           g_mu;
@@ -90,7 +90,7 @@ namespace
             snprintf(id, sizeof id, "%s", g_id);
         }
         const uint32_t now = millis();
-        if (WiFi.status() != WL_CONNECTED || ESP.getMaxAllocHeap() < kMinHeapForTls)
+        if (WiFi.status() != WL_CONNECTED || TlsHealth::sessionsFit() < 2   /* a session needs two 16.8 KB blocks */)
         {
             std::lock_guard<std::mutex> lock(g_mu);
             g_box.deferred(now, kNoMemoryRetryMs);

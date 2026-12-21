@@ -12,9 +12,11 @@ fail-TTL).
 #include "utils/EnrichmentFilters.h"
 #include "utils/JsonFields.h"
 #include "utils/RouteUtils.h"
+#include "utils/TlsHealth.h"
 #include "utils/TelnetLogger.h"
 
 static constexpr const char *kBase = "https://hexdb.io/api/v1";
+static constexpr uint32_t kRouteRetryWaitMs = 1500;   // see lookupRouteString()
 
 // ---------------------------------------------------------------------------
 void HexDbFetcher::storeIata(const String &icao, const String &iata)
@@ -120,8 +122,31 @@ HttpJsonResult HexDbFetcher::lookupRouteString(const String &callsign, String &r
     JsonDocument filter;
     EnrichmentFilters::hexdbRoute(filter);
     JsonDocument doc;
-    const HttpJsonResult r = _http.getJson(String(kBase) + "/route/icao/" + callsign,
-                                           doc, &filter, &_breaker);
+    const String url = String(kBase) + "/route/icao/" + callsign;
+    HttpJsonResult r = _http.getJson(url, doc, &filter, &_breaker);
+
+    // This is the second handshake of a flight's pair (adsbdb's came first), and the one that
+    // was failing for memory: free 64 KB but the largest block ~1 KB short of the two 16.8 KB
+    // buffers a session needs.  That block size swings by 10+ KB within seconds, so wait (up to
+    // 1.5 s) for room and try once more.  Only after a memory failure, only once, and only if
+    // room has actually appeared: a retry into the same heap would just fail again.
+    if (r == HttpJsonResult::Failed && _http.lastFailureWasTlsAlloc() && !_breaker.isOpen())
+    {
+        _http.close();
+        if (TlsHealth::waitForSessions(2, kRouteRetryWaitMs))
+        {
+            Log.printf("HexDbFetcher: room for a TLS session again, retrying the route for %s\n",
+                       callsign.c_str());
+            r = _http.getJson(url, doc, &filter, &_breaker);
+            Log.printf("HexDbFetcher: route retry for %s %s\n", callsign.c_str(),
+                       r == HttpJsonResult::Failed ? "failed" : "succeeded");
+        }
+        else
+            Log.printf("HexDbFetcher: still no room for a TLS session after %u ms, "
+                       "not retrying the route for %s\n", (unsigned)kRouteRetryWaitMs,
+                       callsign.c_str());
+    }
+
     if (r == HttpJsonResult::Ok)
         route = (const char *)(doc["route"] | "");
     return r;

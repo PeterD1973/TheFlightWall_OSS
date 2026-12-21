@@ -1,3 +1,4 @@
+#include "utils/TlsHealth.h"
 #include "core/DeviceStatus.h"
 #include "core/FirmwareUpdater.h"
 #include "core/OtaUpdater.h"
@@ -44,6 +45,13 @@ namespace DeviceStatus
         heap["free"]      = (uint32_t)ESP.getFreeHeap();
         heap["max_alloc"] = (uint32_t)ESP.getMaxAllocHeap();
         heap["min_free"]  = (uint32_t)ESP.getMinFreeHeap();
+        // What a TLS session can actually use; the three figures above also count memory it cannot.
+        const TlsHealth::Heap8 h8 = TlsHealth::heap8();
+        heap["free_8bit"]     = h8.free;
+        heap["largest_8bit"]  = h8.largest;
+        heap["blocks_8bit"]   = h8.blocks;
+        heap["min_free_8bit"] = h8.lowWater;
+        heap["tls_alloc_failures"] = TlsHealth::allocFailures();
         if (loopTaskHandle)
             heap["loop_stack_left"] = (uint32_t)uxTaskGetStackHighWaterMark(loopTaskHandle);
 

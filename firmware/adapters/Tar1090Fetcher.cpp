@@ -12,6 +12,7 @@ Returns false (signals fallback) if host is unconfigured or the request fails.
 #include "config/RuntimeConfig.h"
 #include "config/TimingConfiguration.h"
 #include "config/APIConfiguration.h"
+#include "utils/JsonArrayStream.h"
 #include "utils/ReadsbFeed.h"
 #include "utils/TelnetLogger.h"
 
@@ -37,44 +38,52 @@ bool Tar1090Fetcher::fetchStateVectors(double centerLat,
         return false;
     }
 
-    // Filter to only the fields we need — keeps the parsed doc small even when
-    // hundreds of aircraft are tracked.
+    // Parsed one aircraft at a time (utils/JsonArrayStream.h) through a flat filter, so
+    // the peak is a single small object rather than a document holding every tracked
+    // aircraft (~15 KB, regrown in big steps every poll) of which most fail the radius
+    // test anyway.
     JsonDocument filter;
-    filter["aircraft"][0]["hex"]       = true;
-    filter["aircraft"][0]["flight"]    = true;
-    filter["aircraft"][0]["r"]         = true;   // registration / tail number
-    filter["aircraft"][0]["t"]         = true;   // ICAO aircraft type code
-    filter["aircraft"][0]["dbFlags"]   = true;   // database flags; bit 0 = military
-    filter["aircraft"][0]["lat"]       = true;
-    filter["aircraft"][0]["lon"]       = true;
-    filter["aircraft"][0]["alt_baro"]  = true;
-    filter["aircraft"][0]["gs"]        = true;
-    filter["aircraft"][0]["track"]     = true;
-    filter["aircraft"][0]["baro_rate"] = true;
-    filter["aircraft"][0]["seen_pos"]  = true;
-    filter["aircraft"][0]["on_ground"] = true;
+    filter["hex"]       = true;
+    filter["flight"]    = true;
+    filter["r"]         = true;   // registration / tail number
+    filter["t"]         = true;   // ICAO aircraft type code
+    filter["dbFlags"]   = true;   // database flags; bit 0 = military
+    filter["lat"]       = true;
+    filter["lon"]       = true;
+    filter["alt_baro"]  = true;
+    filter["gs"]        = true;
+    filter["track"]     = true;
+    filter["baro_rate"] = true;
+    filter["seen_pos"]  = true;
+    filter["on_ground"] = true;
 
-    JsonDocument doc;
-    DeserializationError err = deserializeJson(
-        doc, http.getStream(), DeserializationOption::Filter(filter));
-    http.end();
-
-    if (err)
-    {
-        Log.printf("Tar1090Fetcher: JSON parse error: %s\n", err.c_str());
-        return false;
-    }
-
-    JsonArray aircraft = doc["aircraft"].as<JsonArray>();
-    if (aircraft.isNull())
+    Stream &body = http.getStream();
+    if (!JsonArrayStream::seekArray(body, "aircraft"))
     {
         Log.println("Tar1090Fetcher: no aircraft array in response");
+        http.end();
         return false;
     }
 
+    const size_t keep = outStateVectors.size();   // a half-read feed must not leave half a result
+    JsonDocument el;
     int tracked = 0, grounded = 0, inRadius = 0;
-    for (JsonObject a : aircraft)
+    bool first = true;
+    for (;;)
     {
+        const JsonArrayStream::Next n = JsonArrayStream::nextElement(body, el, filter, first);
+        first = false;
+        if (n == JsonArrayStream::Next::End)
+            break;
+        if (n == JsonArrayStream::Next::Error)
+        {
+            Log.printf("Tar1090Fetcher: JSON parse error after %d aircraft\n", tracked);
+            outStateVectors.resize(keep);
+            http.end();
+            return false;
+        }
+        JsonObject a = el.as<JsonObject>();
+
         ++tracked;
 
         // alt_baro is the STRING "ground" for an aircraft on the surface.  Read as a
@@ -152,6 +161,7 @@ bool Tar1090Fetcher::fetchStateVectors(double centerLat,
         outStateVectors.push_back(s);
     }
 
+    http.end();
     Log.printf("Tar1090Fetcher: %d tracked, %d on the ground (skipped), %d within %.0f km\n",
                tracked, grounded, inRadius, radiusKm);
     return true;

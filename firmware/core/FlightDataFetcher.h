@@ -20,6 +20,7 @@ struct CachedFlightEntry
 {
     FlightInfo       info;
     unsigned long    expiryMs = 0;
+    unsigned long    lastSeenMs = 0;   // last cycle this flight was in range (see core/CacheCap.h)
 };
 
 class FlightDataFetcher
@@ -103,4 +104,10 @@ private:
 
     // Keyed by trimmed callsign; stores enriched static data between fetch cycles
     std::map<String, CachedFlightEntry> _flightCache;
+
+    // The cache is bounded: see core/CacheCap.h for why a busy feed must not be allowed to fill the heap with it.
+    static constexpr size_t kMaxFlightCache = 16;
+
+public:
+    size_t cacheSize() const { return _flightCache.size(); }
 };

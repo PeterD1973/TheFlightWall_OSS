@@ -326,6 +326,7 @@ bool NeoMatrixDisplay::initialize()
     mxconfig.driver    = HUB75_I2S_CFG::ICN2038S;
     mxconfig.clkphase  = false;
     mxconfig.latch_blanking = 1;
+    mxconfig.setPixelColorDepthBits(HardwareConfiguration::DISPLAY_COLOR_DEPTH_BITS);
 
     _matrix = new MatrixPanel_I2S_DMA(mxconfig);
     _matrix->begin();

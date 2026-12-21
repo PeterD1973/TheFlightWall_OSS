@@ -18,6 +18,7 @@
 #include "utils/HttpJson.h"
 #include "utils/OtaManifest.h"
 #include "utils/OtaSchedule.h"
+#include "utils/TlsHealth.h"
 #include "utils/TelnetLogger.h"
 
 namespace
@@ -29,7 +30,10 @@ namespace
     constexpr size_t   kMaxManifestBytes = 4 * 1024;
     constexpr size_t   kMaxSigBytes      = 256;      // base64 of a 72-byte DER signature is 96
     constexpr size_t   kMaxDerBytes      = 128;      // an ECDSA P-256 signature is 70-72
-    constexpr uint32_t kMinHeapForTls    = 45000;    // largest free block a TLS session needs
+    // A TLS session needs two 16.8 KB blocks of 8-bit memory.  Asked of the real allocator
+    // (TlsHealth::sessionsFit), not ESP.getMaxAllocHeap(): that also counts word-only memory,
+    // sat at a constant 45,044 while connects were failing, and so never refused anything.
+    constexpr uint8_t  kSessionsNeeded   = 2;
     constexpr uint32_t kDefaultSlotBytes = 0x170000; // partitions.csv
 
     enum State : uint8_t { Idle, Checking, Downloading, Restarting };
@@ -341,7 +345,7 @@ namespace
             return finishCheck("signature self-test failed: updates are disabled", Outcome::Failed);
         if (WiFi.status() != WL_CONNECTED)
             return finishCheck("not connected to WiFi", Outcome::Unavailable);
-        if (ESP.getMaxAllocHeap() < kMinHeapForTls)
+        if (TlsHealth::sessionsFit() < kSessionsNeeded)
             return finishCheck("not enough free memory for a secure connection right now", Outcome::Failed);
 
         // Taken before any connection exists; see OtaBuf.h.  The signature buffer is small enough to
@@ -497,7 +501,7 @@ namespace
             return failData("signature self-test failed");
         if (WiFi.status() != WL_CONNECTED)
             return failData("not connected to WiFi");
-        if (ESP.getMaxAllocHeap() < kMinHeapForTls)
+        if (TlsHealth::sessionsFit() < kSessionsNeeded)
             return failData("not enough free memory for a secure connection right now");
         if (!OtaDataJob::start())
             return failData("nothing to install");
@@ -541,7 +545,7 @@ namespace
             return failInstall("signature self-test failed");
         if (WiFi.status() != WL_CONNECTED)
             return failInstall("not connected to WiFi");
-        if (ESP.getMaxAllocHeap() < kMinHeapForTls)
+        if (TlsHealth::sessionsFit() < kSessionsNeeded)
             return failInstall("not enough free memory for a secure connection right now");
 
         g_state = Downloading;

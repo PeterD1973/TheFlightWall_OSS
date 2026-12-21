@@ -4,6 +4,7 @@
 namespace
 {
     uint32_t g_lastAllocFailMs = 0;
+    uint32_t g_allocFailures   = 0;
     bool     g_everFailed      = false;
 
     // One mbedTLS record buffer: MBEDTLS_SSL_MAX_CONTENT_LEN (16384) plus its framing.
@@ -15,6 +16,12 @@ void TlsHealth::recordAllocFailure()
 {
     g_lastAllocFailMs = millis();
     g_everFailed      = true;
+    ++g_allocFailures;
+}
+
+uint32_t TlsHealth::allocFailures()
+{
+    return g_allocFailures;
 }
 
 bool TlsHealth::allocFailedWithin(uint32_t ms)
@@ -22,11 +29,16 @@ bool TlsHealth::allocFailedWithin(uint32_t ms)
     return g_everFailed && (uint32_t)(millis() - g_lastAllocFailMs) < ms;
 }
 
-String TlsHealth::heapSummary()
+TlsHealth::Heap8 TlsHealth::heap8()
 {
     multi_heap_info_t info;
     heap_caps_get_info(&info, MALLOC_CAP_8BIT);
+    return {(uint32_t)info.total_free_bytes, (uint32_t)info.largest_free_block,
+            (uint32_t)info.free_blocks, (uint32_t)info.minimum_free_bytes};
+}
 
+uint8_t TlsHealth::sessionsFit()
+{
     // Take as many record-sized blocks as the heap will give, then give them back.
     void   *blocks[kProbeMax] = {};
     uint8_t fit = 0;
@@ -38,6 +50,27 @@ String TlsHealth::heapSummary()
     }
     for (uint8_t i = 0; i < fit; ++i)
         heap_caps_free(blocks[i]);
+    return fit;
+}
+
+bool TlsHealth::waitForSessions(uint8_t needed, uint32_t maxMs)
+{
+    const uint32_t start = millis();
+    for (;;)
+    {
+        if (sessionsFit() >= needed)
+            return true;
+        if ((uint32_t)(millis() - start) >= maxMs)
+            return false;
+        delay(50);
+    }
+}
+
+String TlsHealth::heapSummary()
+{
+    multi_heap_info_t info;
+    heap_caps_get_info(&info, MALLOC_CAP_8BIT);
+    const uint8_t fit = sessionsFit();
 
     char buf[160];
     snprintf(buf, sizeof(buf),

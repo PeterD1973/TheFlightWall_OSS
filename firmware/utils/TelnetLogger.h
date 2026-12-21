@@ -10,45 +10,50 @@ Usage:
 */
 
 #include <Arduino.h>
-#include <deque>
-#include <vector>
 #include <freertos/semphr.h>
+#include "utils/LogRing.h"
 
 class TelnetLogger : public Print
 {
 public:
     TelnetLogger();
 
-    // Number of completed log lines retained in the ring-buffer.
-    static constexpr size_t MAX_LINES = 150;
+    // Heap taken once, at boot, for the retained lines (~80 typical lines).  It is a
+    // single block and never grows, so logging cannot fragment the heap.
+    static constexpr size_t RING_BYTES = 8192;
 
-    // Print overrides — write to Serial AND the ring-buffer.
+    // Print overrides — write to Serial AND the ring.
     size_t write(uint8_t c) override;
     size_t write(const uint8_t *buf, size_t size) override;
     using Print::write;
 
-    // Retrieve log lines starting at sequence number `cursor`.
-    // Fills `out` with any lines in [cursor, end).
-    // Sets `nextCursor` to the sequence number to pass on the next call.
-    // Thread-safe: may be called from a different task than write().
-    void getLines(uint32_t cursor,
-                  std::vector<String> &out,
-                  uint32_t &nextCursor) const;
+    // Copies the retained line numbered `seq` (or the oldest newer one) into `out`.
+    // Returns false when there is nothing at or after `seq`.  On success `readSeq` is
+    // the line actually read; continue from readSeq + 1.  Thread-safe, and holds the
+    // lock only for the copy, so a slow web client never stalls logging.
+    bool readLine(uint32_t seq, char *out, size_t outLen,
+                  size_t &len, uint32_t &readSeq) const;
+
+    // Sequence number the next line will get (what /api/log reports as the cursor
+    // when there was nothing to send).
+    uint32_t nextSeq() const;
 
 private:
-    std::deque<String> _lines;    // completed lines (newest at back)
-    String             _pending;  // characters received since last '\n'
-    uint32_t           _seqBase = 0;  // sequence number of _lines.front()
-    uint32_t           _seqNext = 0;  // sequence number for the next new line
+    // Room for the longest stored line minus the "[HH:MM:SS] " prefix.
+    static constexpr size_t kBodyMax = LogRing::kMaxLine - 11;
 
-    // Protects _lines, _pending, _seqBase, _seqNext, _lineStart across tasks.
-    // Declared mutable so const getLines() can acquire/release it.
+    LogRing _ring;
+    char    _line[kBodyMax];  // characters received since the last '\n'
+    size_t  _lineLen = 0;
+
+    // Protects _ring and the line buffer across tasks.  Mutable so the const
+    // readers can take it.
     mutable SemaphoreHandle_t _mutex = nullptr;
 
     bool _lineStart = true;  // true when the next byte begins a new line
 
     // Internal helpers — must be called with _mutex held.
-    void pushLine(const String &line);
+    void pushLine();
     void writeByte(uint8_t c);
 };
 
