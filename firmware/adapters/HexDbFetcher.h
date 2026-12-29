@@ -70,6 +70,14 @@ private:
 
     void storeIata(const String &icao, const String &iata);
 
+    // _http.getJson() on a hexdb URL, with one retry after a TLS memory failure: waits (up to
+    // kRetryWaitMs) for room for a session and tries again only if room has appeared.  Used by every
+    // hexdb lookup (route, airport, aircraft), since any of them can be the second handshake of a
+    // flight's pair that finds the largest block just short of two record buffers.  `what` names
+    // the lookup in the log.
+    HttpJsonResult getWithRetry(const String &url, JsonDocument &doc, const JsonDocument *filter,
+                                const char *what);
+
     // Looks up the IATA code for an ICAO airport code.  Returns true and fills
     // outIata when a code is found.  Result (including empty-string misses) is
     // stored in _iataCache so subsequent calls for the same airport are free.
