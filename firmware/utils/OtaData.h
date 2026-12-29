@@ -229,21 +229,71 @@ namespace Ota
      * The logo index: a first line "flightwall-logos 1", then one "ICAO <32 hex>" line per
      * logo.  Strict on purpose: any other line, a repeated code, or a missing final newline
      * rejects the whole index, so a truncated download cannot pass for a short one.
+     *
+     * Read as a stream, so a download need not be held whole: feed() takes the bytes in any
+     * pieces, calls `visit` once per entry as its line completes, and finish() says whether
+     * the whole thing was a valid index.  Entries seen before finish() are PROVISIONAL: the
+     * caller must discard them unless finish() is true and the index's SHA-256 has matched
+     * the signed manifest.  Memory is one line buffer plus 8 bytes per code (to catch a
+     * repeated code), however long the index is.
      */
-    inline bool parseLogoIndex(const char *text, size_t len, std::vector<LogoRef> &out)
+    class LogoIndexReader
     {
-        out.clear();
-        static const char head[] = "flightwall-logos 1\n";
-        if (len < sizeof head - 1 || memcmp(text, head, sizeof head - 1) != 0 || text[len - 1] != '\n')
-            return false;
-        size_t pos = sizeof head - 1;
-        while (pos < len)
+    public:
+        typedef void (*Visit)(void *ctx, const LogoRef &ref);
+
+        LogoIndexReader(Visit visit, void *ctx, size_t expected = 0) : _visit(visit), _ctx(ctx)
         {
-            const char *line = text + pos;
-            const char *nl = (const char *)memchr(line, '\n', len - pos);
-            if (nl == nullptr)
-                return false;
-            const size_t n = (size_t)(nl - line);
+            _seen.reserve(expected < kMaxLogos ? expected : kMaxLogos);
+        }
+
+        /** False once the index is known to be bad; it stays false. */
+        bool feed(const char *data, size_t len)
+        {
+            for (size_t i = 0; i < len && !_bad; ++i)
+            {
+                const char c = data[i];
+                if (c != '\n')
+                {
+                    if (_n >= sizeof _line)
+                        _bad = true;           // longer than any valid line
+                    else
+                        _line[_n++] = c;
+                    continue;
+                }
+                if (!_headerSeen)
+                    _bad = !isHead(_line, _n);
+                else
+                    _bad = !entry(_line, _n);
+                _headerSeen = true;
+                _n = 0;
+            }
+            return !_bad;
+        }
+
+        /** True if every byte so far was well formed, the last line was ended, and there was
+         *  at least one entry. */
+        bool finish() const { return !_bad && _headerSeen && _n == 0 && _count > 0; }
+
+        size_t count() const { return _count; }
+
+    private:
+        static bool isHead(const char *line, size_t n)
+        {
+            static const char head[] = "flightwall-logos 1";
+            return n == sizeof head - 1 && memcmp(line, head, n) == 0;
+        }
+
+        static uint64_t fnv(const char *s, size_t n)
+        {
+            uint64_t h = 1469598103934665603ULL;
+            for (size_t i = 0; i < n; ++i)
+                h = (h ^ (uint8_t)s[i]) * 1099511628211ULL;
+            return h;
+        }
+
+        bool entry(const char *line, size_t n)
+        {
             const char *sp = (const char *)memchr(line, ' ', n);
             if (sp == nullptr)
                 return false;
@@ -263,15 +313,34 @@ namespace Ota
             hex[32] = '\0';
             if (!hexToBytes(hex, r.hash, 16))
                 return false;
-            for (const LogoRef &o : out)
-                if (strcmp(o.icao, r.icao) == 0)
-                    return false;
-            out.push_back(r);
-            if (out.size() > kMaxLogos)
+            const uint64_t h = fnv(r.icao, codeLen);
+            for (const uint64_t o : _seen)
+                if (o == h)
+                    return false;              // a repeated code
+            _seen.push_back(h);
+            if (++_count > kMaxLogos)
                 return false;
-            pos += n + 1;
+            if (_visit)
+                _visit(_ctx, r);
+            return true;
         }
-        return !out.empty();
+
+        Visit                 _visit;
+        void                 *_ctx;
+        char                  _line[48];     // longest valid line: 8 + 1 + 32
+        size_t                _n = 0;
+        size_t                _count = 0;
+        bool                  _headerSeen = false;
+        bool                  _bad = false;
+        std::vector<uint64_t> _seen;
+    };
+
+    /** The whole index in memory: the same checks, with the entries collected into `out`. */
+    inline bool parseLogoIndex(const char *text, size_t len, std::vector<LogoRef> &out)
+    {
+        out.clear();
+        LogoIndexReader rd([](void *c, const LogoRef &r) { ((std::vector<LogoRef> *)c)->push_back(r); }, &out);
+        return rd.feed(text, len) && rd.finish();
     }
 
     // ── where the bytes go ───────────────────────────────────────────────────

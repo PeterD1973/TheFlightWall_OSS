@@ -92,3 +92,10 @@ String TlsHealth::heapSummary()
              (unsigned)fit, fit == kProbeMax ? "+" : "");
     return String(buf);
 }
+
+void TlsHealth::logStage(const char *stage)
+{
+    const Heap8 h = heap8();
+    Log.printf("[ota] heap after %s: free %u, largest %u, low-water %u\n", stage, (unsigned)h.free,
+               (unsigned)h.largest, (unsigned)h.lowWater);
+}

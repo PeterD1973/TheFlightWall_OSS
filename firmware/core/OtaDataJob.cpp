@@ -5,6 +5,7 @@
 #include <WiFi.h>
 #include <mbedtls/sha256.h>
 #include <cerrno>
+#include <memory>
 #include <mutex>
 #include <vector>
 
@@ -198,6 +199,84 @@ namespace
             err = "larger than expected";
             return Got::Content;
         }
+        return Got::Ok;
+    }
+
+    /** The logo index, read as it arrives: hashed and parsed on the fly, so the 6 KB file is never
+     *  held and the only thing kept is the compact entry list.  `refs` may be used only when this
+     *  returns Ok and `digestOk` is true: the entries are provisional until the whole file has
+     *  matched the signed manifest. */
+    struct IndexDl
+    {
+        IndexDl(std::vector<Ota::LogoRef> *out, size_t cap, size_t count)
+            : limit(cap), reader(onEntry, out, count)
+        {
+            mbedtls_sha256_init(&sha);
+            mbedtls_sha256_starts_ret(&sha, 0);
+        }
+        ~IndexDl() { mbedtls_sha256_free(&sha); }
+        static void onEntry(void *ctx, const Ota::LogoRef &r) { ((std::vector<Ota::LogoRef> *)ctx)->push_back(r); }
+        static void sink(void *ctx, const uint8_t *data, size_t len)
+        {
+            IndexDl *d = (IndexDl *)ctx;
+            if (d->got + len > d->limit)
+            {
+                d->over = true;
+                return;
+            }
+            mbedtls_sha256_update_ret(&d->sha, data, len);
+            d->reader.feed((const char *)data, len);
+            d->got += len;
+        }
+
+        size_t                 limit;
+        size_t                 got = 0;
+        bool                   over = false;
+        mbedtls_sha256_context sha;
+        Ota::LogoIndexReader   reader;
+    };
+
+    Got fetchIndex(HttpJson &http, const char *ua, const String &url, const Ota::LogoSet &set,
+                   std::vector<Ota::LogoRef> &refs, bool &digestOk, String &err)
+    {
+        digestOk = false;
+        refs.clear();
+        refs.reserve(set.count);       // exact: no doubling, so no old-and-new copies at once
+        // A fresh reader per attempt: a retry starts the file again from byte 0.
+        std::unique_ptr<IndexDl> d(new IndexDl(&refs, set.indexSize, set.count));
+        HttpJsonResult r = http.getStreamed(url, IndexDl::sink, d.get(), nullptr, opts(ua, 15000));
+        if (r == HttpJsonResult::Failed)
+        {
+            const bool mem = http.lastFailureWasTlsAlloc();
+            http.close();
+            if (!TlsHealth::settleBeforeRetry(mem))
+            {
+                err = "download failed";
+                return Got::Transport;
+            }
+            refs.clear();
+            d.reset(new IndexDl(&refs, set.indexSize, set.count));
+            r = http.getStreamed(url, IndexDl::sink, d.get(), nullptr, opts(ua, 15000));
+        }
+        if (r == HttpJsonResult::NotFound)
+        {
+            err = "not found on the server (HTTP 404)";
+            return Got::NotFound;
+        }
+        if (r != HttpJsonResult::Ok)
+        {
+            err = "download failed";
+            return Got::Transport;
+        }
+        if (d->over)
+        {
+            err = "larger than expected";
+            return Got::Content;
+        }
+        uint8_t digest[32];
+        mbedtls_sha256_finish_ret(&d->sha, digest);
+        digestOk = d->got == set.indexSize && memcmp(digest, set.indexSha, 32) == 0
+                && d->reader.finish() && refs.size() == set.count;
         return Got::Ok;
     }
 
@@ -475,8 +554,10 @@ namespace OtaDataJob
                uint32_t runningBuild)
     {
         clear();
+        TlsHealth::logStage("check start");
         // Results are built privately and swapped in at the end, so a reader never sees half of them.
         const Ota::DataOffer offer = Ota::parseData(manifest, len, runningBuild, kLogoBytes);
+        TlsHealth::logStage("manifest data parse");
         std::vector<PendingAsset> assets;
         std::vector<PendingLogo>  logos;
         std::vector<std::string>  notes = offer.notes;
@@ -498,26 +579,28 @@ namespace OtaDataJob
 
         if (offer.hasLogos)
         {
-            Buf idx;
             String err;
-            const Got r = fetchSmall(http, ua, String((baseUrl + offer.logos.indexFile).c_str()),
-                                     offer.logos.indexSize, idx, err);
+            bool digestOk = false;
             std::vector<Ota::LogoRef> refs;
-            uint8_t digest[32] = {};
-            if (r == Got::Ok)
-                mbedtls_sha256_ret(idx.p, idx.n, digest, 0);
+            const Got r = fetchIndex(http, ua, String((baseUrl + offer.logos.indexFile).c_str()), offer.logos,
+                                     refs, digestOk, err);
+            // Nothing further is fetched, so give back the session before the 172 file hashes below.
+            // doCheck closes it again; that is harmless.
+            http.close();
+            TlsHealth::logStage("logo index download, session closed");
             if (r != Got::Ok)
                 notes.push_back("logos: index " + std::string(err.c_str()));
-            else if (idx.n != offer.logos.indexSize || memcmp(digest, offer.logos.indexSha, 32) != 0)
+            else if (!digestOk)
                 notes.push_back("logos: index does not match the signed manifest, ignored");
-            else if (!Ota::parseLogoIndex((const char *)idx.p, idx.n, refs) || refs.size() != offer.logos.count)
-                notes.push_back("logos: index is malformed, ignored");
             else
             {
                 logoSet = offer.logos;
                 logosTotal = refs.size();
                 for (const Ota::LogoRef &ref : refs)
                 {
+                    // One tick between files, so the web server's task and the watchdog get the CPU
+                    // during what is otherwise ~14 s of flash reads.
+                    vTaskDelay(1);
                     const String path = String("/logos/") + ref.icao + ".bin";
                     uint8_t have[32];
                     uint32_t size = 0;
@@ -528,6 +611,7 @@ namespace OtaDataJob
                 }
             }
         }
+        TlsHealth::logStage("logo hashing");
         Log.printf("[ota] data check: %u tables and %u of %u logos out of date\n", (unsigned)assets.size(),
                    (unsigned)logos.size(), (unsigned)logosTotal);
 

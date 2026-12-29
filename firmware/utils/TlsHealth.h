@@ -61,4 +61,7 @@ namespace TlsHealth
     // buffers can be allocated right now (a TLS session needs two).  The probe
     // allocates and frees them again at once.
     String heapSummary();
+
+    // One log line "[ota] heap after <stage>: ..." for finding which step of a job holds the memory.
+    void logStage(const char *stage);
 }

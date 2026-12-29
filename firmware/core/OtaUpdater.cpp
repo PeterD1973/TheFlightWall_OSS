@@ -374,7 +374,9 @@ namespace
                 cond[nCond++] = {"If-Modified-Since", g_val.lastModified};
         }
         HttpValidators fresh;
+        TlsHealth::logStage("check buffers taken");
         const Fetch fm = fetchSmall(url, manifest, err, cond, nCond, &fresh);
+        TlsHealth::logStage("manifest download");
         if (fm == Fetch::Failed)
             return finishCheck((String("manifest: ") + err).c_str(), Outcome::Failed);
         if (fm == Fetch::NotModified)
@@ -404,12 +406,14 @@ namespace
         uint8_t der[kMaxDerBytes];
         const size_t derLen = Ota::base64Decode((const char *)sigText.p, sigText.n, der, sizeof der);
         sigText.release();
+        TlsHealth::logStage("signature download");
         manifest.shrinkToFit();      // the unused part of the 4 KB taken up front
         if (derLen == 0 || !verifyManifest(manifest.p, manifest.n, der, derLen))
         {
             Log.println("[ota] manifest signature did NOT verify; ignoring this release");
             return finishCheck("REFUSED: the manifest's signature does not verify", Outcome::Failed);
         }
+        TlsHealth::logStage("signature verify");
         // A genuine manifest was fetched over this image's own network path: that is the proof of
         // life a new image owes the bootloader even while the flight fetch is suppressed at night.
         g_channelProved = true;
@@ -420,6 +424,7 @@ namespace
         Ota::Context ctx{FirmwareUpdater::buildTarget(), FirmwareUpdater::runningBuild(), g_storedSeq,
                          next ? (uint32_t)next->size : kDefaultSlotBytes, g_badBuild};
         const Ota::Result r = Ota::evaluate((const char *)manifest.p, manifest.n, ctx);
+        TlsHealth::logStage("manifest evaluate");
         if (r.seq != 0)
             g_curSeq = r.seq;
 

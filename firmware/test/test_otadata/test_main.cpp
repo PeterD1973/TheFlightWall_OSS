@@ -2,6 +2,7 @@
 Host tests for utils/OtaData.h.  Run with:  pio test -e native
 */
 #include <unity.h>
+#include <algorithm>
 #include <string>
 #include "utils/OtaData.h"
 
@@ -201,6 +202,43 @@ void test_index_is_strict()
     TEST_ASSERT_FALSE(idx(head + "AAL " + h32 + "\n\n"));            // blank line
 }
 
+// The streaming reader must reach the same verdict as the whole-buffer parser however the bytes
+// are cut up, and call back for each entry in order.
+static void collect(void *ctx, const LogoRef &r) { ((std::vector<std::string> *)ctx)->push_back(r.icao); }
+
+static bool streamed(const std::string &s, size_t piece, std::vector<std::string> &seen)
+{
+    seen.clear();
+    LogoIndexReader rd(collect, &seen);
+    for (size_t i = 0; i < s.size(); i += piece)
+        if (!rd.feed(s.data() + i, std::min(piece, s.size() - i)))
+            return false;
+    return rd.finish();
+}
+
+void test_index_streams_in_any_pieces()
+{
+    const std::string h32 = "ac040f5e0f4a5a5bf4663719d1bebb14";
+    const std::string good = "flightwall-logos 1\nAAL " + h32 + "\nBAW " + h32 + "\nEZY " + h32 + "\n";
+    std::vector<std::string> seen;
+    for (size_t piece : {size_t(1), size_t(2), size_t(7), size_t(40), good.size()})
+    {
+        TEST_ASSERT_TRUE(streamed(good, piece, seen));
+        TEST_ASSERT_EQUAL(3, (int)seen.size());
+        TEST_ASSERT_EQUAL_STRING("AAL", seen[0].c_str());
+        TEST_ASSERT_EQUAL_STRING("EZY", seen[2].c_str());
+    }
+    // the same strictness byte by byte
+    const char *bad[] = {"", "flightwall-logos 2\nAAL ", "flightwall-logos 1\n"};
+    for (const char *b : bad)
+        TEST_ASSERT_FALSE(streamed(b, 1, seen));
+    TEST_ASSERT_FALSE(streamed(good.substr(0, good.size() - 1), 1, seen));      // cut before the last newline
+    TEST_ASSERT_FALSE(streamed(good + "AAL " + h32 + "\n", 3, seen));            // repeated code
+    TEST_ASSERT_FALSE(streamed("flightwall-logos 1\n" + std::string(200, 'A'), 5, seen));   // endless line
+    // a cut-short download delivers entries but never reports a valid index
+    TEST_ASSERT_FALSE(streamed(good.substr(0, 60), 4, seen));
+}
+
 void test_index_size_is_capped()
 {
     std::string s = "flightwall-logos 1\n";
@@ -288,6 +326,7 @@ int main(int, char **)
     RUN_TEST(test_logo_block_rules);
     RUN_TEST(test_real_index_head_parses);
     RUN_TEST(test_index_is_strict);
+    RUN_TEST(test_index_streams_in_any_pieces);
     RUN_TEST(test_index_size_is_capped);
     RUN_TEST(test_logo_url_is_built_from_the_template_and_hash);
     RUN_TEST(test_blocks_round_up);
