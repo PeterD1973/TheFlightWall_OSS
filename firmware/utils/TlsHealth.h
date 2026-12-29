@@ -50,6 +50,13 @@ namespace TlsHealth
     // later.  Blocks the calling task, as the failed connect it follows already did.
     bool waitForSessions(uint8_t needed, uint32_t maxMs);
 
+    // For the one retry after a failed connect.  Waits `otherWaitMs` first if the failure was not
+    // for want of memory (a network hiccup: give it a moment), then waits up to `memWaitMs` for room
+    // for two record buffers, since a failed connect leaves the heap no better and a buffer the
+    // caller took before connecting may have used up the margin.  Returns true if there is room to
+    // try again; when it returns false it has logged why, with the heap summary.  Blocks the caller.
+    bool settleBeforeRetry(bool failedForMemory, uint32_t otherWaitMs = 1500, uint32_t memWaitMs = 4000);
+
     // One line: free bytes, largest block, free-block count, and how many 16.8 KB
     // buffers can be allocated right now (a TLS session needs two).  The probe
     // allocates and frees them again at once.

@@ -323,11 +323,12 @@ HttpJsonResult HttpJson::attempt(const String &url, const HttpJsonOptions &opts,
                 if (WiFi.hostByName(bareHost(hostOf(url)).c_str(), ip))
                     tried = String(" [") + ip.toString() + "]";
             }
-            Log.printf("HttpJson: %s for %s%s (max block %u)",
+            const TlsHealth::Heap8 h8 = TlsHealth::heap8();
+            Log.printf("HttpJson: %s for %s%s (heap8 free %u, largest %u, low-water %u)",
                        code == HTTPC_ERROR_CONNECTION_REFUSED
                            ? "connect failed"
                            : HTTPClient::errorToString(code).c_str(),
-                       url.c_str(), tried.c_str(), (unsigned)ESP.getMaxAllocHeap());
+                       url.c_str(), tried.c_str(), (unsigned)h8.free, (unsigned)h8.largest, (unsigned)h8.lowWater);
             if (tlsErr != 0)
                 Log.printf(" — TLS error %d: %s", tlsErr, tls);
             Log.println();

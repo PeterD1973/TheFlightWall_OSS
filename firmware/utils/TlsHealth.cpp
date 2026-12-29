@@ -1,5 +1,6 @@
 #include "utils/TlsHealth.h"
 #include "esp_heap_caps.h"
+#include "utils/TelnetLogger.h"
 
 namespace
 {
@@ -64,6 +65,17 @@ bool TlsHealth::waitForSessions(uint8_t needed, uint32_t maxMs)
             return false;
         delay(50);
     }
+}
+
+bool TlsHealth::settleBeforeRetry(bool failedForMemory, uint32_t otherWaitMs, uint32_t memWaitMs)
+{
+    if (!failedForMemory)
+        delay(otherWaitMs);
+    if (waitForSessions(2, memWaitMs))
+        return true;
+    Log.printf("TlsHealth: still no room for a TLS session after %u ms, not retrying — %s\n",
+               (unsigned)memWaitMs, heapSummary().c_str());
+    return false;
 }
 
 String TlsHealth::heapSummary()

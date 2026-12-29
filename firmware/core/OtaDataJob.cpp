@@ -11,6 +11,7 @@
 #include "models/FlightInfo.h"
 #include "utils/HttpJson.h"
 #include "utils/OtaData.h"
+#include "utils/TlsHealth.h"
 #include "utils/TelnetLogger.h"
 
 namespace
@@ -171,8 +172,13 @@ namespace
             // the flight fetchers, so a connect can fail for want of memory at an unlucky moment (seen
             // on the wall, always the 2nd or 3rd connection of a check).  Drop the session, give the
             // allocator a moment, and try once more before calling it a transport failure.
+            const bool mem = http.lastFailureWasTlsAlloc();
             http.close();
-            delay(1500);
+            if (!TlsHealth::settleBeforeRetry(mem))
+            {
+                err = "download failed";
+                return Got::Transport;
+            }
             out.n = 0;
             out.over = false;
             r = http.getStreamed(url, bufSink, &out, nullptr, opts(ua, 15000));

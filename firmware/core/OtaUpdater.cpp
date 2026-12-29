@@ -211,8 +211,15 @@ namespace
             // and the flight fetchers, so a connect can fail for want of memory at an unlucky moment
             // (seen on the wall, always the 2nd or 3rd connection of a check).  Drop the session,
             // give the allocator a moment, and try once more.
+            // Waits for room rather than for a fixed time: the buffer the caller took first has already
+            // eaten into the one big block, and a failed connect (even a network one) changes nothing.
+            const bool mem = g_http->lastFailureWasTlsAlloc();
             g_http->close();
-            delay(1500);
+            if (!TlsHealth::settleBeforeRetry(mem))
+            {
+                err = "not enough free memory for a secure connection right now";
+                return Fetch::Failed;
+            }
             out.reset();
             r = g_http->getStreamed(url, OtaBuf::bufSink, &out, nullptr, o);
         }
@@ -345,13 +352,15 @@ namespace
             return finishCheck("signature self-test failed: updates are disabled", Outcome::Failed);
         if (WiFi.status() != WL_CONNECTED)
             return finishCheck("not connected to WiFi", Outcome::Unavailable);
-        if (TlsHealth::sessionsFit() < kSessionsNeeded)
-            return finishCheck("not enough free memory for a secure connection right now", Outcome::Failed);
-
         // Taken before any connection exists; see OtaBuf.h.  The signature buffer is small enough to
         // be taken once the session is up.
         OtaBuf::Buf manifest, sigText;
         if (!manifest.alloc(kMaxManifestBytes))
+            return finishCheck("not enough free memory for a secure connection right now", Outcome::Failed);
+        // Asked AFTER the buffer is taken: it comes out of the one big block a session needs two
+        // pieces of, so a gate run before it said "room" when the buffer had already used it up
+        // (wall log, 2026-12-29: largest block 42,996 B before, 32,756 B after, 33.6 KB needed).
+        if (!TlsHealth::waitForSessions(kSessionsNeeded, 3000))
             return finishCheck("not enough free memory for a secure connection right now", Outcome::Failed);
 
         String err;

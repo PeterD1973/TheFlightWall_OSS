@@ -554,12 +554,18 @@ void loop()
         // The first four figures count memory a TLS session cannot use.  heap8 is the 8-bit heap that
         // it can (see utils/TlsHealth.h): free, largest block, number of free blocks, lowest ever.
         const TlsHealth::Heap8 h8 = TlsHealth::heap8();
-        Log.printf("Heap: free=%u maxAlloc=%u minFree=%u stackLeft=%u | heap8 free=%u largest=%u blocks=%u low=%u | flightCache=%u\n",
+        // The low-water mark is the least free the heap has been since boot; it moves between log lines, so
+        // say when it has, to tie a failure to the cycle that drained the heap.
+        static uint32_t s_lastLow = UINT32_MAX;
+        const bool newLow = h8.lowWater < s_lastLow;
+        s_lastLow = h8.lowWater;
+        Log.printf("Heap: free=%u maxAlloc=%u minFree=%u stackLeft=%u | heap8 free=%u largest=%u blocks=%u low=%u%s | flightCache=%u\n",
                    (unsigned)ESP.getFreeHeap(),
                    (unsigned)ESP.getMaxAllocHeap(),
                    (unsigned)ESP.getMinFreeHeap(),
                    (unsigned)uxTaskGetStackHighWaterMark(NULL),
                    (unsigned)h8.free, (unsigned)h8.largest, (unsigned)h8.blocks, (unsigned)h8.lowWater,
+                   newLow ? " (new low)" : "",
                    (unsigned)(g_fetcher ? g_fetcher->cacheSize() : 0));
         } // else (ensureWiFi)
     }
